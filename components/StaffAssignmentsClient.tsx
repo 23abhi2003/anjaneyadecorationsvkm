@@ -67,6 +67,7 @@ interface RowEditState {
   program: string;
   customerName: string;
   paymentStatus: StaffPaymentStatus;
+  settlementNumber: string;
 }
 
 type PaymentFilter = "all" | StaffPaymentStatus;
@@ -105,6 +106,7 @@ export default function StaffAssignmentsClient({
     program: "",
     customerName: "",
     paymentStatus: "due",
+    settlementNumber: "",
   });
   const [savingRow, setSavingRow] = useState(false);
   const [rowError, setRowError] = useState("");
@@ -274,6 +276,7 @@ export default function StaffAssignmentsClient({
       program: a.program || "",
       customerName: a.customerName || "",
       paymentStatus: a.paymentStatus === "paid" ? "paid" : "due",
+      settlementNumber: a.settlementNumber && Number(a.settlementNumber) > 0 ? String(a.settlementNumber) : "",
     });
     setRowError("");
   }
@@ -290,8 +293,15 @@ export default function StaffAssignmentsClient({
     // server settle the job automatically when advances already cover the new amount.
     const original = (staff.assignments || []).find((x) => x.orderId === orderId);
     const originalStatus: StaffPaymentStatus = original?.paymentStatus === "paid" ? "paid" : "due";
-    const { paymentStatus, ...fields } = editState;
-    const body = paymentStatus !== originalStatus ? { ...fields, paymentStatus } : fields;
+    const originalSettlementNum = original?.settlementNumber && Number(original?.settlementNumber) > 0 ? String(original.settlementNumber) : "";
+    const { paymentStatus, settlementNumber, ...fields } = editState;
+    const body: Record<string, unknown> = { ...fields };
+    if (paymentStatus !== originalStatus) {
+      body.paymentStatus = paymentStatus;
+    }
+    if (settlementNumber !== originalSettlementNum) {
+      body.settlementNumber = settlementNumber ? Number(settlementNumber) : null;
+    }
     const res = await apiFetch(`/api/staff/${encodeURIComponent(staff.id)}/assignments/${encodeURIComponent(orderId)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -627,19 +637,34 @@ export default function StaffAssignmentsClient({
                         </TableCell>
                         <TableCell>
                           {isEditing ? (
-                            <div className="flex gap-1">
-                              {(["due", "paid"] as const).map((st) => (
-                                <Button
-                                  key={st}
+                            <div className="flex flex-col gap-1.5 items-start">
+                              <div className="flex gap-1">
+                                {(["due", "paid"] as const).map((st) => (
+                                  <Button
+                                    key={st}
+                                    size="sm"
+                                    radius="full"
+                                    variant={editState.paymentStatus === st ? "solid" : "bordered"}
+                                    color={editState.paymentStatus === st ? (st === "paid" ? "success" : "warning") : "default"}
+                                    onPress={() => setEditState({ ...editState, paymentStatus: st })}
+                                  >
+                                    {st === "paid" ? "Paid" : "Due"}
+                                  </Button>
+                                ))}
+                              </div>
+                              <div className="w-24">
+                                <Input
                                   size="sm"
-                                  radius="full"
-                                  variant={editState.paymentStatus === st ? "solid" : "bordered"}
-                                  color={editState.paymentStatus === st ? (st === "paid" ? "success" : "warning") : "default"}
-                                  onPress={() => setEditState({ ...editState, paymentStatus: st })}
-                                >
-                                  {st === "paid" ? "Paid" : "Due"}
-                                </Button>
-                              ))}
+                                  label="Settlement #"
+                                  placeholder="e.g. 3"
+                                  variant="bordered"
+                                  value={editState.settlementNumber}
+                                  onValueChange={(v) =>
+                                    setEditState({ ...editState, settlementNumber: v.replace(/\D/g, "") })
+                                  }
+                                  className="font-mono text-xs"
+                                />
+                              </div>
                             </div>
                           ) : (
                             <div className="flex flex-col gap-1 items-start">
@@ -798,6 +823,17 @@ export default function StaffAssignmentsClient({
                                   </Button>
                                 ))}
                               </div>
+                              <Input
+                                size="sm"
+                                label="Settlement #"
+                                placeholder="e.g. 3"
+                                variant="bordered"
+                                value={editState.settlementNumber}
+                                onValueChange={(v) =>
+                                  setEditState({ ...editState, settlementNumber: v.replace(/\D/g, "") })
+                                }
+                                className="font-mono text-xs"
+                              />
                               <div className="flex items-center gap-1 pt-1">
                                 <Button
                                   isIconOnly

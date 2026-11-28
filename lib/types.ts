@@ -18,9 +18,13 @@ export interface CustomerInfo {
   phone: string;
   type: CustomerType;
   address: string;
+  /** Village / Town / Landmark location */
+  locationName?: string;
   location: GeoLocation | null;
   /** Who referred this customer (free text, optional). */
   referredBy?: string;
+  /** Referral phone number (optional). */
+  referredPhone?: string;
 }
 
 export interface ProgramInfo {
@@ -153,6 +157,14 @@ export interface StaffAssignment {
   settledAt?: string;
 }
 
+export interface PaymentRecord {
+  id: string;
+  amount: string;
+  date: string;
+  method?: string;
+  note?: string;
+}
+
 export interface InvoiceInfo {
   totalAmount: string;
   advancePaid: string;
@@ -160,6 +172,8 @@ export interface InvoiceInfo {
   paymentType: string;
   /** Owner-only. What was spent on the order (flowers, drinks, food, etc.), for profit tracking. */
   investment?: string;
+  /** Payments/installments made on specific dates that subtract from the total amount */
+  payments?: PaymentRecord[];
 }
 
 export interface LegacyItem {
@@ -174,6 +188,8 @@ export interface Order {
   serviceType: ServiceType;
   program: ProgramInfo;
   eventDate: string | null;
+  /** Optional event time, e.g. "10:30" */
+  eventTime?: string | null;
   status: OrderStatus;
   /** Has the physical order (tent/decoration work) been completed? */
   orderCompletionStatus?: CompletionStatus;
@@ -200,8 +216,10 @@ export interface Customer {
   phone: string;
   type: CustomerType;
   address?: string;
+  locationName?: string;
   location?: GeoLocation | null;
   referredBy?: string;
+  referredPhone?: string;
 }
 
 export interface StaffAssignmentRecord {
@@ -287,10 +305,15 @@ export function getRideCount(ride?: Partial<AutoRide> | null): number {
   const num = Number(ride.rideCount);
   if (!isNaN(num) && num > 0) return num;
   if (ride.notes) {
-    const matches = Array.from(ride.notes.matchAll(/\[Ride\s+(\d+)\s+on/gi));
+    const matches = Array.from(
+      ride.notes.matchAll(/\[(?:Ride\s+)?(\d+)(?:st|nd|rd|th)?(?:\s+Ride)?(?:\s+on)?/gi)
+    );
     if (matches.length > 0) {
-      const highest = Math.max(...matches.map((m) => parseInt(m[1], 10)));
-      if (highest > 1) return highest;
+      const nums = matches.map((m) => parseInt(m[1], 10)).filter((n) => !isNaN(n) && n > 0);
+      if (nums.length > 0) {
+        const highest = Math.max(...nums);
+        if (highest > 1) return highest;
+      }
     }
   }
   return 1;

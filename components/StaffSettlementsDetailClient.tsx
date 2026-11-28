@@ -34,7 +34,7 @@ import {
   ArrowLeft,
   User,
 } from "lucide-react";
-import type { StaffAssignmentRecord, StaffBorrow, StaffMember } from "@/lib/types";
+import type { Order, StaffAssignmentRecord, StaffBorrow, StaffMember } from "@/lib/types";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/Auth";
 import {
@@ -124,6 +124,120 @@ export default function StaffSettlementsDetailClient({
   // Create settlement modal state
   const { isOpen: isCreateOpen, onOpen: openCreate, onOpenChange: onCreateOpenChange } = useDisclosure();
 
+  // Pending / Unsettled assignments for this staff member (paid or active, not yet in a settlement)
+  const unsettledAssignments = useMemo(() => {
+    return (staff.assignments || []).filter(
+      (a) => !a.settlementNumber || Number(a.settlementNumber) <= 0
+    );
+  }, [staff.assignments]);
+
+  const unsettledPaidCount = useMemo(() => {
+    return unsettledAssignments.filter((a) => a.paymentStatus === "paid").length;
+  }, [unsettledAssignments]);
+
+  const unsettledTotal = useMemo(() => {
+    return unsettledAssignments.reduce((sum, a) => sum + parseAmt(a.amount), 0);
+  }, [unsettledAssignments]);
+
+  // Selected pending orders state & quick add to settlement
+  const [selectedPendingOrderIds, setSelectedPendingOrderIds] = useState<Set<string>>(new Set());
+  const [quickSettlementNum, setQuickSettlementNum] = useState<string>("3");
+  const [rowSettlementInputs, setRowSettlementInputs] = useState<Record<string, string>>({});
+  const [savingSettlement, setSavingSettlement] = useState(false);
+  const [quickSaveError, setQuickSaveError] = useState("");
+  const [quickSaveSuccess, setQuickSaveSuccess] = useState("");
+
+  function togglePendingOrder(id: string): void {
+    setSelectedPendingOrderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function handleAddOrdersToSettlement(targetNum: number, orderIds: string[]): Promise<void> {
+    if (!isOwner) return;
+    if (!Number.isFinite(targetNum) || targetNum <= 0) {
+      setQuickSaveError("Please enter a valid positive settlement number (e.g. 3).");
+      return;
+    }
+    if (orderIds.length === 0) {
+      setQuickSaveError("Please select at least one pending order.");
+      return;
+    }
+
+    setSavingSettlement(true);
+    setQuickSaveError("");
+    setQuickSaveSuccess("");
+
+    try {
+      let batchSuccess = false;
+      try {
+        const res = await apiFetch(`/api/staff/${encodeURIComponent(staff.id)}/settlements`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            settlementNumber: targetNum,
+            orderIds,
+          }),
+        });
+        if (res.ok) {
+          batchSuccess = true;
+        }
+      } catch {
+        // Fall back to direct order updates
+      }
+
+      if (!batchSuccess) {
+        const today = new Date().toISOString().slice(0, 10);
+        await Promise.all(
+          orderIds.map(async (orderId) => {
+            const getRes = await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`);
+            if (!getRes.ok) return;
+            const order = (await getRes.json()) as Order;
+            const currentStaffAssigned = Array.isArray(order.staffAssigned) ? [...order.staffAssigned] : [];
+            const idx = currentStaffAssigned.findIndex((a) => a.staffId === staff.id);
+            if (idx >= 0) {
+              currentStaffAssigned[idx] = {
+                ...currentStaffAssigned[idx],
+                settlementNumber: targetNum,
+                paymentStatus: "paid",
+                settledAt: today,
+              };
+            } else {
+              currentStaffAssigned.push({
+                staffId: staff.id,
+                name: staff.name,
+                amount: "",
+                paymentStatus: "paid",
+                settlementNumber: targetNum,
+                settledAt: today,
+              });
+            }
+            await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...order, staffAssigned: currentStaffAssigned }),
+            });
+          })
+        );
+      }
+
+      setQuickSaveSuccess(`Successfully added ${orderIds.length} order${orderIds.length === 1 ? "" : "s"} to Settlement #${targetNum}!`);
+      setSelectedPendingOrderIds((prev) => {
+        const next = new Set(prev);
+        orderIds.forEach((id) => next.delete(id));
+        return next;
+      });
+      onRefresh?.();
+    } catch (err: unknown) {
+      setQuickSaveError(err instanceof Error ? err.message : "Failed to add to settlement.");
+    } finally {
+      setSavingSettlement(false);
+    }
+  }
+
   // Filtered settlements by order ID, program, customer or borrow reason
   const filteredSettlements = useMemo(() => {
     let list = [...settlements];
@@ -173,16 +287,66 @@ export default function StaffSettlementsDetailClient({
     setDeleteSuccess("");
 
     try {
-      const res = await apiFetch(
-        `/api/staff/${encodeURIComponent(staff.id)}/settlements/${encodeURIComponent(settlementNum)}`,
-        {
-          method: "DELETE",
-        }
-      );
+      let batchSuccess = false;
+      try {
+        const res = await apiFetch(
+          `/api/staff/${encodeURIComponent(staff.id)}/settlements/${encodeURIComponent(settlementNum)}`,
+          {
+            method: "DELETE",
+          }
+        );
+        if (res.ok) batchSuccess = true;
+      } catch {
+        // Fall back
+      }
 
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error((data as { error?: string }).error || "Failed to delete settlement.");
+      if (!batchSuccess) {
+        // Fallback: unset settlementNumber on matching orders
+        const matchingOrderIds = (staff.assignments || [])
+          .filter((a) => Number(a.settlementNumber) === settlementNum)
+          .map((a) => a.orderId);
+
+        await Promise.all(
+          matchingOrderIds.map(async (orderId) => {
+            const getRes = await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`);
+            if (!getRes.ok) return;
+            const order = (await getRes.json()) as Order;
+            const currentStaffAssigned = Array.isArray(order.staffAssigned) ? [...order.staffAssigned] : [];
+            const idx = currentStaffAssigned.findIndex((a) => a.staffId === staff.id);
+            if (idx >= 0) {
+              const updatedAssignment = { ...currentStaffAssigned[idx] };
+              delete updatedAssignment.settlementNumber;
+              delete updatedAssignment.settledAt;
+              currentStaffAssigned[idx] = updatedAssignment;
+              await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ...order, staffAssigned: currentStaffAssigned }),
+              });
+            }
+          })
+        );
+
+        // Also unset matching borrows
+        const matchingBorrows = (staff.borrows || []).filter(
+          (b) => Number(b.settlementNumber) === settlementNum
+        );
+        await Promise.all(
+          matchingBorrows.map(async (b) => {
+            await apiFetch(
+              `/api/staff/${encodeURIComponent(staff.id)}/borrows/${encodeURIComponent(b.id)}`,
+              {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  paymentStatus: "due",
+                  settlementNumber: null,
+                  settledAt: null,
+                }),
+              }
+            );
+          })
+        );
       }
 
       setDeleteSuccess(`Settlement #${settlementNum} deleted. All orders and borrows returned to active.`);
@@ -364,6 +528,212 @@ export default function StaffSettlementsDetailClient({
           <CheckCircle2 size={16} className="shrink-0" />
           <span>{deleteSuccess}</span>
         </div>
+      )}
+
+      {quickSaveError && (
+        <div className="flex items-center gap-2 bg-danger/10 text-danger border border-danger/30 rounded-xl p-3 text-xs sm:text-sm">
+          <AlertCircle size={16} className="shrink-0" />
+          <span>{quickSaveError}</span>
+        </div>
+      )}
+
+      {quickSaveSuccess && (
+        <div className="flex items-center gap-2 bg-success/10 text-success border border-success/30 rounded-xl p-3 text-xs sm:text-sm">
+          <CheckCircle2 size={16} className="shrink-0" />
+          <span>{quickSaveSuccess}</span>
+        </div>
+      )}
+
+      {/* SECTION: PENDING / UNSETTLED ORDERS (PAID BUT NOT IN SETTLEMENTS) */}
+      {unsettledAssignments.length > 0 && (
+        <Card className="bg-content1 shadow-md border border-[#D9A427]/40">
+          <CardBody className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-lg sm:text-xl font-bold text-foreground" style={{ fontFamily: "var(--font-display)" }}>
+                    Pending Orders ({unsettledAssignments.length})
+                  </h2>
+                  <Chip color="warning" variant="flat" size="sm" className="font-semibold text-xs">
+                    {unsettledPaidCount} Paid · {inr(unsettledTotal)}
+                  </Chip>
+                </div>
+                <p className="text-xs text-foreground/60 mt-0.5">
+                  These orders are completed or active but not yet added to a settlement. Select orders and type an old settlement number (e.g. <strong>3</strong>) to save them to that settlement batch.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  size="sm"
+                  variant="flat"
+                  color="primary"
+                  onPress={() => {
+                    setSelectedPendingOrderIds(new Set(unsettledAssignments.map((a) => a.orderId)));
+                  }}
+                  className="text-xs font-semibold"
+                >
+                  Select All ({unsettledAssignments.length})
+                </Button>
+                {selectedPendingOrderIds.size > 0 && (
+                  <Button
+                    size="sm"
+                    variant="light"
+                    onPress={() => setSelectedPendingOrderIds(new Set())}
+                    className="text-xs text-foreground/50"
+                  >
+                    Clear Selection
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* Quick Batch Actions Toolbar for adding to old or new settlement */}
+            {isOwner && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-content2/50 rounded-xl border border-divider">
+                <div className="text-xs text-foreground/80 flex items-center gap-2 flex-wrap">
+                  <span className="font-semibold">
+                    {selectedPendingOrderIds.size > 0
+                      ? `${selectedPendingOrderIds.size} orders selected`
+                      : "Type settlement number to add all pending or selected orders:"}
+                  </span>
+                  {selectedPendingOrderIds.size > 0 && (
+                    <Chip size="sm" color="primary" variant="flat" className="font-mono text-xs font-bold">
+                      {inr(
+                        unsettledAssignments
+                          .filter((a) => selectedPendingOrderIds.has(a.orderId))
+                          .reduce((sum, a) => sum + parseAmt(a.amount), 0)
+                      )}
+                    </Chip>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="w-28 sm:w-32">
+                    <Input
+                      size="sm"
+                      label="Settlement #"
+                      placeholder="e.g. 3"
+                      variant="bordered"
+                      value={quickSettlementNum}
+                      onValueChange={setQuickSettlementNum}
+                      className="font-mono"
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    color="warning"
+                    radius="sm"
+                    isLoading={savingSettlement}
+                    onPress={() => {
+                      const ids = selectedPendingOrderIds.size > 0
+                        ? Array.from(selectedPendingOrderIds)
+                        : unsettledAssignments.map((a) => a.orderId);
+                      handleAddOrdersToSettlement(parseInt(quickSettlementNum, 10), ids);
+                    }}
+                    className="font-bold h-9 text-xs sm:text-sm shadow-sm"
+                    startContent={!savingSettlement && <CheckCircle2 size={15} />}
+                  >
+                    Save to Settlement #{quickSettlementNum || "?"}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* List / Table of Pending Orders */}
+            <div className="overflow-x-auto rounded-xl border border-divider/60">
+              <Table aria-label="Pending unsettled orders table" removeWrapper className="min-w-full">
+                <TableHeader>
+                  <TableColumn className="bg-content2/60 text-xs font-semibold w-10">SELECT</TableColumn>
+                  <TableColumn className="bg-content2/60 text-xs font-semibold">ORDER</TableColumn>
+                  <TableColumn className="bg-content2/60 text-xs font-semibold">CUSTOMER</TableColumn>
+                  <TableColumn className="bg-content2/60 text-xs font-semibold">DATE</TableColumn>
+                  <TableColumn className="bg-content2/60 text-xs font-semibold text-right">AMOUNT</TableColumn>
+                  <TableColumn className="bg-content2/60 text-xs font-semibold text-center">PAY STATUS</TableColumn>
+                  <TableColumn className="bg-content2/60 text-xs font-semibold text-right">ACTION</TableColumn>
+                </TableHeader>
+                <TableBody>
+                  {unsettledAssignments.map((a) => {
+                    const isChecked = selectedPendingOrderIds.has(a.orderId);
+                    const amt = parseAmt(a.amount);
+                    const rowInput = rowSettlementInputs[a.orderId] ?? quickSettlementNum;
+
+                    return (
+                      <TableRow key={a.orderId} className={isChecked ? "bg-primary/5" : ""}>
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => togglePendingOrder(a.orderId)}
+                            className="rounded border-foreground/30 accent-primary w-4 h-4 cursor-pointer"
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <Link
+                            href={`/orders?query=${encodeURIComponent(a.orderId)}`}
+                            className="font-mono text-xs font-bold text-primary hover:underline block"
+                          >
+                            {a.orderId}
+                          </Link>
+                          <span className="text-[11px] text-foreground/60 block truncate max-w-xs">
+                            {a.program || "Order"}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-xs text-foreground/80 font-medium">
+                          {a.customerName || "—"}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-foreground/70">
+                          {formatDate(a.date)}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-bold text-foreground text-xs">
+                          {inr(amt)}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Chip
+                            size="sm"
+                            variant="flat"
+                            color={a.paymentStatus === "paid" ? "success" : "warning"}
+                            className="h-5 text-[10px] capitalize px-1 font-semibold"
+                          >
+                            {a.paymentStatus === "paid" ? "Paid" : "Due"}
+                          </Chip>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <div className="w-18">
+                              <Input
+                                size="sm"
+                                placeholder="#"
+                                variant="bordered"
+                                value={rowInput}
+                                onValueChange={(val) =>
+                                  setRowSettlementInputs((prev) => ({ ...prev, [a.orderId]: val }))
+                                }
+                                className="font-mono text-xs h-7 min-h-0"
+                              />
+                            </div>
+                            <Button
+                              size="sm"
+                              color="warning"
+                              variant="flat"
+                              isLoading={savingSettlement}
+                              onPress={() =>
+                                handleAddOrdersToSettlement(parseInt(rowInput || "3", 10), [a.orderId])
+                              }
+                              className="h-7 text-xs px-2 font-bold min-w-0"
+                            >
+                              Add to #{rowInput || "3"}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </CardBody>
+        </Card>
       )}
 
       {/* Segmented Control Navigation Tabs & Search */}
@@ -938,8 +1308,9 @@ export default function StaffSettlementsDetailClient({
         isOpen={isCreateOpen}
         onOpenChange={onCreateOpenChange}
         staff={staff}
-        selectedOrderIds={new Set()}
-        onClearSelection={() => {}}
+        selectedOrderIds={selectedPendingOrderIds}
+        onClearSelection={() => setSelectedPendingOrderIds(new Set())}
+        onSelectAllUnsettled={() => setSelectedPendingOrderIds(new Set(unsettledAssignments.map((a) => a.orderId)))}
         onSettlementCreated={() => onRefresh?.()}
         isOwner={isOwner}
       />

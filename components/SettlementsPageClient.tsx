@@ -506,7 +506,18 @@ export default function SettlementsPageClient({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      as={Link}
+                      href={`/settlements/detail?id=${encodeURIComponent(activeStaff.id)}`}
+                      color="warning"
+                      variant="flat"
+                      radius="sm"
+                      size="sm"
+                      className="font-semibold text-xs"
+                    >
+                      Manage Batches &amp; Pending
+                    </Button>
                     <Button
                       as={Link}
                       href={`/staff/assignments?id=${encodeURIComponent(activeStaff.id)}`}
@@ -514,7 +525,7 @@ export default function SettlementsPageClient({
                       variant="solid"
                       radius="sm"
                       size="sm"
-                      className="font-semibold"
+                      className="font-semibold text-xs"
                     >
                       Active Assignments
                     </Button>

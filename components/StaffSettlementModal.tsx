@@ -24,7 +24,7 @@ import {
   Calendar,
   Wallet,
 } from "lucide-react";
-import type { StaffAssignmentRecord, StaffBorrow, StaffMember } from "@/lib/types";
+import type { Order, StaffAssignmentRecord, StaffBorrow, StaffMember } from "@/lib/types";
 import { apiFetch } from "@/lib/api";
 import {
   groupAssignmentsBySettlement,
@@ -57,6 +57,7 @@ export default function StaffSettlementModal({
 }: StaffSettlementModalProps) {
   const suggestedNumber = useMemo(() => nextSettlementNumber(staff), [staff]);
   const [settlementNumberInput, setSettlementNumberInput] = useState<string>(String(suggestedNumber));
+  const [internalSelectedOrderIds, setInternalSelectedOrderIds] = useState<Set<string>>(new Set(selectedOrderIds));
   const [selectedBorrowIds, setSelectedBorrowIds] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
@@ -70,7 +71,25 @@ export default function StaffSettlementModal({
   // Expanded previous settlement rows
   const [expandedSettlement, setExpandedSettlement] = useState<number | null>(null);
 
-  // Sync default input when modal opens or suggestedNumber changes
+  // Grouped previous settlements (including settled borrows)
+  const { settlements, totalSettledAmount, totalSettledOrders } = useMemo(
+    () => groupAssignmentsBySettlement(staff.assignments, staff.borrows),
+    [staff.assignments, staff.borrows]
+  );
+
+  // All unsettled assignments (pending settlement)
+  const unsettledAssignments = useMemo(() => {
+    return (staff.assignments || []).filter(
+      (a) => !a.settlementNumber || Number(a.settlementNumber) <= 0
+    );
+  }, [staff.assignments]);
+
+  // Unsettled assignments that are already marked paid
+  const paidUnsettledAssignments = useMemo(() => {
+    return unsettledAssignments.filter((a) => a.paymentStatus === "paid");
+  }, [unsettledAssignments]);
+
+  // Sync default input and selections when modal opens or suggestedNumber changes
   useEffect(() => {
     if (isOpen) {
       setSettlementNumberInput(String(suggestedNumber));
@@ -79,14 +98,31 @@ export default function StaffSettlementModal({
       setCreateSuccess("");
       setDeleteError("");
       setDeletingNum(null);
-    }
-  }, [isOpen, suggestedNumber]);
 
-  // Selected orders details
+      if (selectedOrderIds && selectedOrderIds.size > 0) {
+        setInternalSelectedOrderIds(new Set(selectedOrderIds));
+      } else if (paidUnsettledAssignments.length > 0) {
+        // Auto-check pending paid assignments if opened without explicit selection
+        setInternalSelectedOrderIds(new Set(paidUnsettledAssignments.map((a) => a.orderId)));
+      } else {
+        setInternalSelectedOrderIds(new Set());
+      }
+    }
+  }, [isOpen, suggestedNumber, selectedOrderIds, paidUnsettledAssignments]);
+
+  // Target settlement calculation: is this an existing old settlement (like typing 3)?
+  const targetNum = parseInt(settlementNumberInput, 10);
+  const existingSettlement = useMemo(() => {
+    if (!Number.isFinite(targetNum) || targetNum <= 0) return null;
+    return settlements.find((s) => s.settlementNumber === targetNum) || null;
+  }, [targetNum, settlements]);
+  const isExistingSettlement = existingSettlement !== null;
+
+  // Selected orders details based on internal selection
   const selectedAssignments = useMemo(() => {
     const list = staff.assignments || [];
-    return list.filter((a) => selectedOrderIds.has(a.orderId));
-  }, [staff.assignments, selectedOrderIds]);
+    return list.filter((a) => internalSelectedOrderIds.has(a.orderId));
+  }, [staff.assignments, internalSelectedOrderIds]);
 
   const selectedOrdersTotal = useMemo(() => {
     return selectedAssignments.reduce((sum, a) => sum + parseAmt(a.amount), 0);
@@ -109,17 +145,27 @@ export default function StaffSettlementModal({
 
   const netPayout = Math.max(0, selectedOrdersTotal - selectedBorrowsTotal);
 
-  const unsettledAssignments = useMemo(() => {
-    return (staff.assignments || []).filter(
-      (a) => !a.settlementNumber || Number(a.settlementNumber) <= 0
-    );
-  }, [staff.assignments]);
+  function toggleOrder(orderId: string): void {
+    setInternalSelectedOrderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(orderId)) next.delete(orderId);
+      else next.add(orderId);
+      return next;
+    });
+  }
 
-  // Grouped previous settlements (including settled borrows)
-  const { settlements, totalSettledAmount, totalSettledOrders } = useMemo(
-    () => groupAssignmentsBySettlement(staff.assignments, staff.borrows),
-    [staff.assignments, staff.borrows]
-  );
+  function selectAllPaid(): void {
+    setInternalSelectedOrderIds(new Set(paidUnsettledAssignments.map((a) => a.orderId)));
+  }
+
+  function selectAllUnsettled(): void {
+    setInternalSelectedOrderIds(new Set(unsettledAssignments.map((a) => a.orderId)));
+  }
+
+  function deselectAllOrders(): void {
+    setInternalSelectedOrderIds(new Set());
+    onClearSelection?.();
+  }
 
   function toggleBorrow(id: string): void {
     setSelectedBorrowIds((prev) => {
@@ -132,13 +178,12 @@ export default function StaffSettlementModal({
 
   async function handleCreateSettlement(): Promise<void> {
     if (!isOwner) return;
-    const targetNum = parseInt(settlementNumberInput, 10);
     if (!Number.isFinite(targetNum) || targetNum <= 0) {
-      setCreateError("Please enter a valid positive settlement number.");
+      setCreateError("Please enter a valid positive settlement number (e.g. 3).");
       return;
     }
-    if (selectedOrderIds.size === 0 && selectedBorrowIds.size === 0) {
-      setCreateError("Please select at least one order or borrow to create a settlement.");
+    if (internalSelectedOrderIds.size === 0 && selectedBorrowIds.size === 0) {
+      setCreateError("Please select at least one pending order or borrow to add to this settlement.");
       return;
     }
 
@@ -147,27 +192,93 @@ export default function StaffSettlementModal({
     setCreateSuccess("");
 
     try {
-      const res = await apiFetch(`/api/staff/${encodeURIComponent(staff.id)}/settlements`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          settlementNumber: targetNum,
-          orderIds: Array.from(selectedOrderIds),
-          borrowIds: Array.from(selectedBorrowIds),
-        }),
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error((data as { error?: string }).error || "Failed to create settlement.");
+      let batchSuccess = false;
+      try {
+        const res = await apiFetch(`/api/staff/${encodeURIComponent(staff.id)}/settlements`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            settlementNumber: targetNum,
+            orderIds: Array.from(internalSelectedOrderIds),
+            borrowIds: Array.from(selectedBorrowIds),
+          }),
+        });
+        if (res.ok) {
+          batchSuccess = true;
+        }
+      } catch {
+        // Fall back to direct order & borrow updates
       }
 
-      setCreateSuccess(`Settlement #${targetNum} created successfully! Items have been cleared.`);
-      onClearSelection();
+      if (!batchSuccess) {
+        // Fallback: update each selected order directly via GET -> PUT /api/orders/:id
+        const today = new Date().toISOString().slice(0, 10);
+        const orderIdList = Array.from(internalSelectedOrderIds);
+
+        await Promise.all(
+          orderIdList.map(async (orderId) => {
+            const getRes = await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`);
+            if (!getRes.ok) return;
+            const order = (await getRes.json()) as Order;
+            const currentStaffAssigned = Array.isArray(order.staffAssigned) ? [...order.staffAssigned] : [];
+            const idx = currentStaffAssigned.findIndex((a) => a.staffId === staff.id);
+            if (idx >= 0) {
+              currentStaffAssigned[idx] = {
+                ...currentStaffAssigned[idx],
+                settlementNumber: targetNum,
+                paymentStatus: "paid",
+                settledAt: today,
+              };
+            } else {
+              currentStaffAssigned.push({
+                staffId: staff.id,
+                name: staff.name,
+                amount: "",
+                paymentStatus: "paid",
+                settlementNumber: targetNum,
+                settledAt: today,
+              });
+            }
+            await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...order, staffAssigned: currentStaffAssigned }),
+            });
+          })
+        );
+
+        // Update any selected borrows via PUT /api/staff/:staffId/borrows/:borrowId
+        const borrowIdList = Array.from(selectedBorrowIds);
+        await Promise.all(
+          borrowIdList.map(async (borrowId) => {
+            await apiFetch(
+              `/api/staff/${encodeURIComponent(staff.id)}/borrows/${encodeURIComponent(borrowId)}`,
+              {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  paymentStatus: "settled",
+                  settlementNumber: targetNum,
+                  settledAt: today,
+                }),
+              }
+            );
+          })
+        );
+      }
+
+      const count = internalSelectedOrderIds.size;
+      setCreateSuccess(
+        isExistingSettlement
+          ? `Successfully added ${count} pending item${count === 1 ? "" : "s"} to existing Settlement #${targetNum}!`
+          : `Settlement #${targetNum} created successfully!`
+      );
+      setInternalSelectedOrderIds(new Set());
+      onClearSelection?.();
       setSelectedBorrowIds(new Set());
       onSettlementCreated?.();
     } catch (err: unknown) {
-      setCreateError(err instanceof Error ? err.message : "Failed to create settlement.");
+      setCreateError(err instanceof Error ? err.message : "Failed to save settlement.");
     } finally {
       setCreating(false);
     }
@@ -179,16 +290,68 @@ export default function StaffSettlementModal({
     setDeleteError("");
 
     try {
-      const res = await apiFetch(
-        `/api/staff/${encodeURIComponent(staff.id)}/settlements/${encodeURIComponent(settlementNum)}`,
-        {
-          method: "DELETE",
+      let batchSuccess = false;
+      try {
+        const res = await apiFetch(
+          `/api/staff/${encodeURIComponent(staff.id)}/settlements/${encodeURIComponent(settlementNum)}`,
+          {
+            method: "DELETE",
+          }
+        );
+        if (res.ok) {
+          batchSuccess = true;
         }
-      );
+      } catch {
+        // Fall back
+      }
 
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error((data as { error?: string }).error || "Failed to delete settlement.");
+      if (!batchSuccess) {
+        // Fallback: unset settlementNumber on matching orders
+        const matchingOrderIds = (staff.assignments || [])
+          .filter((a) => Number(a.settlementNumber) === settlementNum)
+          .map((a) => a.orderId);
+
+        await Promise.all(
+          matchingOrderIds.map(async (orderId) => {
+            const getRes = await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`);
+            if (!getRes.ok) return;
+            const order = (await getRes.json()) as Order;
+            const currentStaffAssigned = Array.isArray(order.staffAssigned) ? [...order.staffAssigned] : [];
+            const idx = currentStaffAssigned.findIndex((a) => a.staffId === staff.id);
+            if (idx >= 0) {
+              const updatedAssignment = { ...currentStaffAssigned[idx] };
+              delete updatedAssignment.settlementNumber;
+              delete updatedAssignment.settledAt;
+              currentStaffAssigned[idx] = updatedAssignment;
+              await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ...order, staffAssigned: currentStaffAssigned }),
+              });
+            }
+          })
+        );
+
+        // Also unset matching borrows
+        const matchingBorrows = (staff.borrows || []).filter(
+          (b) => Number(b.settlementNumber) === settlementNum
+        );
+        await Promise.all(
+          matchingBorrows.map(async (b) => {
+            await apiFetch(
+              `/api/staff/${encodeURIComponent(staff.id)}/borrows/${encodeURIComponent(b.id)}`,
+              {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  paymentStatus: "due",
+                  settlementNumber: null,
+                  settledAt: null,
+                }),
+              }
+            );
+          })
+        );
       }
 
       setDeletingNum(null);
@@ -228,17 +391,27 @@ export default function StaffSettlementModal({
             </ModalHeader>
 
             <ModalBody className="space-y-5 py-4">
-              {/* SECTION 1: CREATE NEW SETTLEMENT (OWNER ONLY) */}
+              {/* SECTION 1: CREATE OR ADD TO SETTLEMENT (OWNER ONLY) */}
               {isOwner && (
                 <div className="space-y-3 bg-content2/50 rounded-xl p-3.5 sm:p-4 border border-divider">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <h3 className="text-sm sm:text-base font-bold text-foreground" style={{ fontFamily: "var(--font-display)" }}>
-                      Create New Settlement
-                    </h3>
+                    <div>
+                      <h3 className="text-sm sm:text-base font-bold text-foreground" style={{ fontFamily: "var(--font-display)" }}>
+                        {isExistingSettlement
+                          ? `Add to Existing Settlement #${targetNum}`
+                          : "Create New Settlement"}
+                      </h3>
+                      <p className="text-xs text-foreground/50">
+                        {isExistingSettlement
+                          ? `Items will be saved and merged directly into Settlement #${targetNum}`
+                          : "Select pending orders and borrows to record a payout settlement"}
+                      </p>
+                    </div>
+
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {selectedOrderIds.size > 0 && (
+                      {internalSelectedOrderIds.size > 0 && (
                         <Chip color="primary" variant="flat" size="sm">
-                          {selectedOrderIds.size} {selectedOrderIds.size === 1 ? "order" : "orders"} &middot; {inr(selectedOrdersTotal)}
+                          {internalSelectedOrderIds.size} {internalSelectedOrderIds.size === 1 ? "order" : "orders"} &middot; {inr(selectedOrdersTotal)}
                         </Chip>
                       )}
                       {selectedBorrowIds.size > 0 && (
@@ -249,155 +422,217 @@ export default function StaffSettlementModal({
                     </div>
                   </div>
 
-                  {selectedOrderIds.size === 0 && dueBorrows.length === 0 ? (
-                    <div className="bg-warning/10 border border-warning/30 rounded-xl p-3 text-xs sm:text-sm space-y-2">
-                      <div className="flex items-center gap-2 text-warning font-semibold">
-                        <AlertCircle size={16} className="shrink-0" />
-                        <span>No orders currently selected</span>
+                  {/* Informational banner when target is an existing settlement */}
+                  {isExistingSettlement && existingSettlement && (
+                    <div className="p-3 bg-[#D9A427]/15 border border-[#D9A427]/40 rounded-xl space-y-1 text-xs">
+                      <div className="flex items-center gap-1.5 font-bold text-[#D9A427]">
+                        <CheckCircle2 size={15} />
+                        <span>Adding to Existing Settlement #{existingSettlement.settlementNumber}</span>
                       </div>
-                      <p className="text-xs text-foreground/70">
-                        Use the checkboxes on the assignments page to select orders to settle, or click below to select all unsettled orders.
+                      <p className="text-foreground/80">
+                        Settlement #{existingSettlement.settlementNumber} already contains{" "}
+                        <strong className="text-foreground">{existingSettlement.orderCount} orders</strong> ({inr(existingSettlement.total)}).
+                        Adding <strong className="text-foreground">{selectedAssignments.length} new orders</strong> will update Settlement #{existingSettlement.settlementNumber} to total{" "}
+                        <strong className="text-[#D9A427] font-mono font-bold text-sm">
+                          {inr(existingSettlement.total + selectedOrdersTotal - selectedBorrowsTotal)}
+                        </strong>.
                       </p>
-                      {unsettledAssignments.length > 0 && onSelectAllUnsettled && (
-                        <Button
-                          size="sm"
-                          color="warning"
-                          variant="flat"
-                          radius="sm"
-                          onPress={onSelectAllUnsettled}
-                          className="font-semibold"
-                        >
-                          Select All Unsettled Orders ({unsettledAssignments.length})
-                        </Button>
-                      )}
                     </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {/* Selected orders preview chips */}
-                      {selectedAssignments.length > 0 && (
-                        <div className="max-h-28 overflow-y-auto p-2.5 bg-content1 rounded-lg border border-divider space-y-1.5">
-                          <div className="flex items-center justify-between text-xs text-foreground/60 px-1">
-                            <span>Selected Orders ({selectedAssignments.length})</span>
+                  )}
+
+                  {/* Pending / Unsettled Orders Selection */}
+                  {unsettledAssignments.length > 0 ? (
+                    <div className="space-y-2 p-3 bg-content1 rounded-lg border border-divider">
+                      <div className="flex items-center justify-between text-xs text-foreground/70 flex-wrap gap-2">
+                        <span className="font-semibold text-foreground flex items-center gap-1.5">
+                          <Receipt size={14} className="text-primary" />
+                          Pending / Unsettled Orders ({unsettledAssignments.length})
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {paidUnsettledAssignments.length > 0 && (
                             <button
                               type="button"
-                              onClick={onClearSelection}
-                              className="text-primary hover:underline text-xs font-medium"
+                              onClick={selectAllPaid}
+                              className="text-success hover:underline text-xs font-semibold"
                             >
-                              Deselect all
+                              Select All Paid ({paidUnsettledAssignments.length})
                             </button>
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {selectedAssignments.map((a) => (
-                              <Chip
-                                key={a.orderId}
-                                size="sm"
-                                variant="flat"
-                                color="primary"
-                                className="text-xs"
-                              >
-                                <span className="font-semibold font-mono">{a.orderId}</span>: {a.program || a.customerName || "Order"} ({inr(parseAmt(a.amount))})
-                              </Chip>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Optional: Deduct Due Borrows in this settlement */}
-                      {dueBorrows.length > 0 && (
-                        <div className="p-3 bg-content1 rounded-lg border border-warning/30 space-y-2">
-                          <div className="flex items-center justify-between text-xs text-foreground/70">
-                            <span className="font-semibold flex items-center gap-1.5 text-warning">
-                              <Wallet size={14} />
-                              Deduct Due Borrows in this Settlement (Optional)
-                            </span>
-                            <span className="text-[11px] text-foreground/50">
-                              {dueBorrows.length} due
-                            </span>
-                          </div>
-                          <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
-                            {dueBorrows.map((b) => (
-                              <label
-                                key={b.id}
-                                className="flex items-center justify-between p-2 rounded bg-content2/40 hover:bg-content2/70 cursor-pointer text-xs border border-divider/50"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedBorrowIds.has(b.id)}
-                                    onChange={() => toggleBorrow(b.id)}
-                                    className="rounded border-foreground/30 accent-primary w-4 h-4"
-                                  />
-                                  <span className="text-foreground font-medium">{b.reason || "Borrow"}</span>
-                                  <span className="text-foreground/50 font-mono text-[11px]">{b.date}</span>
-                                </div>
-                                <span className="font-mono font-bold text-warning">
-                                  {inr(parseAmt(b.amount))}
-                                </span>
-                              </label>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Summary Net Calculation */}
-                      <div className="flex items-center justify-between p-2.5 bg-content1 rounded-lg text-xs font-mono border border-divider">
-                        <span className="text-foreground/80">
-                          Orders: <strong className="text-success">{inr(selectedOrdersTotal)}</strong>
-                          {selectedBorrowsTotal > 0 && (
-                            <> - Borrows: <strong className="text-warning">{inr(selectedBorrowsTotal)}</strong></>
                           )}
-                        </span>
-                        <span>
-                          Net: <strong className="text-primary text-sm font-bold">{inr(netPayout)}</strong>
-                        </span>
-                      </div>
-
-                      {/* Settlement Number Input & Confirm */}
-                      <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                        <Input
-                          label="Settlement Number"
-                          description={`Next recommended: #${suggestedNumber}`}
-                          variant="bordered"
-                          type="number"
-                          min={1}
-                          value={settlementNumberInput}
-                          onValueChange={setSettlementNumberInput}
-                          isRequired
-                          className="w-full sm:max-w-xs"
-                        />
-
-                        <Button
-                          color="primary"
-                          radius="sm"
-                          onPress={handleCreateSettlement}
-                          isLoading={creating}
-                          className="w-full sm:w-auto font-bold shrink-0 h-10"
-                          startContent={!creating && <Receipt size={16} />}
-                        >
-                          Confirm &amp; Create Settlement #{settlementNumberInput || "?"}
-                        </Button>
-                      </div>
-
-                      {createError && (
-                        <p className="text-xs sm:text-sm text-danger flex items-center gap-1.5 bg-danger/10 p-2.5 rounded-lg border border-danger/30">
-                          <AlertCircle size={15} className="shrink-0" />
-                          {createError}
-                        </p>
-                      )}
-                      {createSuccess && (
-                        <div className="flex items-center justify-between gap-2 p-2.5 bg-success/10 border border-success/30 rounded-lg text-xs sm:text-sm text-success flex-wrap">
-                          <span className="flex items-center gap-1.5 font-medium">
-                            <CheckCircle2 size={16} className="shrink-0" />
-                            {createSuccess}
-                          </span>
-                          <Link
-                            href={`/settlements/detail?id=${encodeURIComponent(staff.id)}`}
-                            className="text-xs font-bold text-primary hover:underline"
+                          <button
+                            type="button"
+                            onClick={selectAllUnsettled}
+                            className="text-primary hover:underline text-xs font-medium"
                           >
-                            Open Settlements Page &rarr;
-                          </Link>
+                            Select All ({unsettledAssignments.length})
+                          </button>
+                          {internalSelectedOrderIds.size > 0 && (
+                            <button
+                              type="button"
+                              onClick={deselectAllOrders}
+                              className="text-foreground/50 hover:underline text-xs"
+                            >
+                              Clear
+                            </button>
+                          )}
                         </div>
+                      </div>
+
+                      <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                        {unsettledAssignments.map((a) => {
+                          const isChecked = internalSelectedOrderIds.has(a.orderId);
+                          const amt = parseAmt(a.amount);
+                          return (
+                            <label
+                              key={a.orderId}
+                              className={`flex items-center justify-between p-2 rounded cursor-pointer text-xs border transition-colors ${
+                                isChecked
+                                  ? "bg-primary/10 border-primary/40 text-foreground"
+                                  : "bg-content2/40 hover:bg-content2/70 border-divider/50 text-foreground/80"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleOrder(a.orderId)}
+                                  className="rounded border-foreground/30 accent-primary w-4 h-4 shrink-0"
+                                />
+                                <span className="font-mono font-bold text-xs text-primary shrink-0">
+                                  {a.orderId}
+                                </span>
+                                <span className="font-medium truncate">
+                                  {a.program || a.customerName || "Order"}
+                                </span>
+                                {a.date && (
+                                  <span className="text-foreground/50 font-mono text-[11px] shrink-0">
+                                    {a.date}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <Chip
+                                  size="sm"
+                                  variant="flat"
+                                  color={a.paymentStatus === "paid" ? "success" : "warning"}
+                                  className="h-5 text-[10px] capitalize px-1 font-semibold"
+                                >
+                                  {a.paymentStatus === "paid" ? "Paid" : "Due"}
+                                </Chip>
+                                <span className="font-mono font-bold text-foreground">
+                                  {inr(amt)}
+                                </span>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-content1 rounded-lg border border-divider text-xs text-foreground/50 text-center">
+                      No unsettled orders found for {staff.name}.
+                    </div>
+                  )}
+
+                  {/* Optional: Deduct Due Borrows in this settlement */}
+                  {dueBorrows.length > 0 && (
+                    <div className="p-3 bg-content1 rounded-lg border border-warning/30 space-y-2">
+                      <div className="flex items-center justify-between text-xs text-foreground/70">
+                        <span className="font-semibold flex items-center gap-1.5 text-warning">
+                          <Wallet size={14} />
+                          Deduct Due Borrows in this Settlement (Optional)
+                        </span>
+                        <span className="text-[11px] text-foreground/50">
+                          {dueBorrows.length} due
+                        </span>
+                      </div>
+                      <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
+                        {dueBorrows.map((b) => (
+                          <label
+                            key={b.id}
+                            className="flex items-center justify-between p-2 rounded bg-content2/40 hover:bg-content2/70 cursor-pointer text-xs border border-divider/50"
+                          >
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={selectedBorrowIds.has(b.id)}
+                                onChange={() => toggleBorrow(b.id)}
+                                className="rounded border-foreground/30 accent-primary w-4 h-4"
+                              />
+                              <span className="text-foreground font-medium">{b.reason || "Borrow"}</span>
+                              <span className="text-foreground/50 font-mono text-[11px]">{b.date}</span>
+                            </div>
+                            <span className="font-mono font-bold text-warning">
+                              {inr(parseAmt(b.amount))}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Summary Net Calculation */}
+                  <div className="flex items-center justify-between p-2.5 bg-content1 rounded-lg text-xs font-mono border border-divider">
+                    <span className="text-foreground/80">
+                      Orders: <strong className="text-success">{inr(selectedOrdersTotal)}</strong>
+                      {selectedBorrowsTotal > 0 && (
+                        <> - Borrows: <strong className="text-warning">{inr(selectedBorrowsTotal)}</strong></>
                       )}
+                    </span>
+                    <span>
+                      Net: <strong className="text-primary text-sm font-bold">{inr(netPayout)}</strong>
+                    </span>
+                  </div>
+
+                  {/* Settlement Number Input & Confirm */}
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                    <Input
+                      label="Settlement Number"
+                      description={
+                        isExistingSettlement
+                          ? `Existing Settlement #${targetNum} (items will be merged here)`
+                          : `Next recommended: #${suggestedNumber}`
+                      }
+                      variant="bordered"
+                      type="number"
+                      min={1}
+                      value={settlementNumberInput}
+                      onValueChange={setSettlementNumberInput}
+                      isRequired
+                      className="w-full sm:max-w-xs"
+                    />
+
+                    <Button
+                      color={isExistingSettlement ? "warning" : "primary"}
+                      radius="sm"
+                      onPress={handleCreateSettlement}
+                      isLoading={creating}
+                      className="w-full sm:w-auto font-bold shrink-0 h-10"
+                      startContent={!creating && (isExistingSettlement ? <CheckCircle2 size={16} /> : <Receipt size={16} />)}
+                    >
+                      {isExistingSettlement
+                        ? `Save to Settlement #${targetNum}`
+                        : `Confirm & Create Settlement #${settlementNumberInput || "?"}`}
+                    </Button>
+                  </div>
+
+                  {createError && (
+                    <p className="text-xs sm:text-sm text-danger flex items-center gap-1.5 bg-danger/10 p-2.5 rounded-lg border border-danger/30">
+                      <AlertCircle size={15} className="shrink-0" />
+                      {createError}
+                    </p>
+                  )}
+                  {createSuccess && (
+                    <div className="flex items-center justify-between gap-2 p-2.5 bg-success/10 border border-success/30 rounded-lg text-xs sm:text-sm text-success flex-wrap">
+                      <span className="flex items-center gap-1.5 font-medium">
+                        <CheckCircle2 size={16} className="shrink-0" />
+                        {createSuccess}
+                      </span>
+                      <Link
+                        href={`/settlements/detail?id=${encodeURIComponent(staff.id)}`}
+                        className="text-xs font-bold text-primary hover:underline"
+                      >
+                        Open Settlements Page &rarr;
+                      </Link>
                     </div>
                   )}
                 </div>

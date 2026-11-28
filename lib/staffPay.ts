@@ -1,4 +1,4 @@
-import type { StaffAssignmentRecord, StaffBorrow, StaffPayment, StaffPaymentStatus } from "@/lib/types";
+import type { Order, StaffAssignmentRecord, StaffBorrow, StaffMember, StaffPayment, StaffPaymentStatus } from "@/lib/types";
 
 /**
  * Staff payout maths, shared by the Staff cards, the assignments page and the
@@ -274,4 +274,85 @@ export function nextSettlementNumber(staff: {
   );
   const maxKnown = Math.max(staff.lastSettlement || 0, maxAssigned, maxBorrowed);
   return maxKnown === 0 ? 1 : maxKnown + 1;
+}
+
+/**
+ * Reconciles staff assignments with order staffAssigned records.
+ * Ensures settlement numbers, dates, and payment statuses stored on orders
+ * are accurately reflected on the staff member's assignments.
+ */
+export function reconcileStaffWithOrders(staffList: StaffMember[], orders: Order[]): StaffMember[] {
+  const orderStaffMap = new Map<
+    string,
+    { settlementNumber?: number; settledAt?: string; paymentStatus?: StaffPaymentStatus }
+  >();
+
+  for (const o of orders) {
+    for (const a of o.staffAssigned || []) {
+      if (a.staffId) {
+        orderStaffMap.set(`${a.staffId}:${o.id}`, {
+          settlementNumber:
+            a.settlementNumber != null && Number(a.settlementNumber) > 0
+              ? Number(a.settlementNumber)
+              : undefined,
+          settledAt: a.settledAt,
+          paymentStatus: a.paymentStatus,
+        });
+      }
+    }
+  }
+
+  return staffList.map((s) => {
+    const existingOrderIds = new Set((s.assignments || []).map((a) => a.orderId));
+
+    const assignments = (s.assignments || []).map((a) => {
+      const match = orderStaffMap.get(`${s.id}:${a.orderId}`);
+      if (match) {
+        const aCopy = { ...a };
+        if (match.settlementNumber !== undefined) {
+          aCopy.settlementNumber = match.settlementNumber;
+          aCopy.settledAt = match.settledAt || aCopy.settledAt;
+        }
+        if (match.paymentStatus) {
+          aCopy.paymentStatus = match.paymentStatus;
+        }
+        return aCopy;
+      }
+      return a;
+    });
+
+    for (const o of orders) {
+      if (!existingOrderIds.has(o.id)) {
+        const assignedItem = (o.staffAssigned || []).find((x) => x.staffId === s.id);
+        if (assignedItem) {
+          assignments.push({
+            orderId: o.id,
+            program: o.program?.name || o.program?.type || "Event",
+            customerName: o.customer?.name || "Customer",
+            amount: assignedItem.amount || "",
+            date: o.eventDate || o.createdAt?.slice(0, 10) || "",
+            paymentStatus: assignedItem.paymentStatus || "due",
+            settlementNumber:
+              assignedItem.settlementNumber != null && Number(assignedItem.settlementNumber) > 0
+                ? Number(assignedItem.settlementNumber)
+                : undefined,
+            settledAt: assignedItem.settledAt,
+            payments: assignedItem.payments || [],
+          });
+        }
+      }
+    }
+
+    const maxSettlement = Math.max(
+      s.lastSettlement || 0,
+      ...assignments.map((a) => a.settlementNumber || 0),
+      ...(s.borrows || []).map((b) => b.settlementNumber || 0)
+    );
+
+    return {
+      ...s,
+      assignments,
+      lastSettlement: maxSettlement > 0 ? maxSettlement : s.lastSettlement,
+    };
+  });
 }

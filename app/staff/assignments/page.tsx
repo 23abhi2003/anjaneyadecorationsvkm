@@ -7,7 +7,8 @@ import { Spinner, Button } from "@heroui/react";
 import { apiFetch } from "@/lib/api";
 import StaffAssignmentsClient from "@/components/StaffAssignmentsClient";
 import BackButton from "@/components/BackButton";
-import type { StaffMember } from "@/lib/types";
+import type { Order, StaffMember } from "@/lib/types";
+import { reconcileStaffWithOrders } from "@/lib/staffPay";
 
 function StaffAssignmentsInner() {
   const searchParams = useSearchParams();
@@ -29,13 +30,19 @@ function StaffAssignmentsInner() {
     if (!silent) setLoading(true);
     setNotFound(false);
     try {
-      const res = await apiFetch(`/api/staff/${encodeURIComponent(id)}`);
-      if (res.status === 404) {
+      const [staffRes, ordersRes] = await Promise.all([
+        apiFetch(`/api/staff/${encodeURIComponent(id)}`),
+        apiFetch("/api/orders"),
+      ]);
+      if (staffRes.status === 404) {
         setNotFound(true);
         return;
       }
-      if (!res.ok) throw new Error("failed");
-      setStaffMember((await res.json()) as StaffMember);
+      if (!staffRes.ok) throw new Error("failed");
+      const staffData = (await staffRes.json()) as StaffMember;
+      const ordersData = ordersRes.ok ? ((await ordersRes.json()) as Order[]) : [];
+      const reconciled = reconcileStaffWithOrders([staffData], ordersData)[0] || staffData;
+      setStaffMember(reconciled);
     } catch {
       setNotFound(true);
     } finally {

@@ -5,7 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import SettlementsOverviewClient from "@/components/SettlementsOverviewClient";
 import { StaffSkeleton } from "@/components/Skeletons";
-import type { StaffMember } from "@/lib/types";
+import type { Order, StaffMember } from "@/lib/types";
+import { reconcileStaffWithOrders } from "@/lib/staffPay";
 
 function SettlementsOverviewInner() {
   const router = useRouter();
@@ -27,9 +28,14 @@ function SettlementsOverviewInner() {
     if (!silent) setLoading(true);
     setError("");
     try {
-      const res = await apiFetch("/api/staff");
-      if (!res.ok) throw new Error("Failed to load staff settlements.");
-      setStaff((await res.json()) as StaffMember[]);
+      const [staffRes, ordersRes] = await Promise.all([
+        apiFetch("/api/staff"),
+        apiFetch("/api/orders"),
+      ]);
+      if (!staffRes.ok) throw new Error("Failed to load staff settlements.");
+      const staffData = (await staffRes.json()) as StaffMember[];
+      const ordersData = ordersRes.ok ? ((await ordersRes.json()) as Order[]) : [];
+      setStaff(reconcileStaffWithOrders(staffData, ordersData));
     } catch {
       setError("Could not load staff settlements. Is the API reachable?");
     } finally {

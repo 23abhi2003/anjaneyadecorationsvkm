@@ -30,8 +30,12 @@ export function waLink(phone: string | undefined | null, message: string): strin
 export function buildStaffWhatsAppMessage(order: Order, staffName: string): string {
   const link = mapsLinkForOrder(order);
   const orderName = order.customer?.name || order.id;
-  const eventDate = order.eventDate || "-";
-  const location = link || order.customer?.address || "";
+  const eventDate = order.eventDate
+    ? order.eventTime
+      ? `${order.eventDate} (${order.eventTime})`
+      : order.eventDate
+    : "-";
+  const location = link || order.customer?.locationName || order.customer?.address || "";
 
   const lines = [
     `Anjaneya Decorations`,
@@ -48,6 +52,9 @@ export function mapsLinkForOrder(order: Order): string | null {
   const loc = order.customer.location;
   if (loc) {
     return `https://www.google.com/maps?q=${loc.lat},${loc.lng}`;
+  }
+  if (order.customer.locationName?.trim()) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.customer.locationName)}`;
   }
   if (order.customer.address?.trim()) {
     return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.customer.address)}`;

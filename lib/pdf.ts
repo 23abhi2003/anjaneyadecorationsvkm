@@ -225,9 +225,10 @@ export async function buildInvoiceDoc(order: Order, language: InvoiceLanguage = 
   y = sectionTitle(doc, "Customer", y, COLORS.royal);
   y = writeLine(doc, "Name", order.customer.name, MARGIN, y);
   y = writeLine(doc, "Phone", order.customer.phone, MARGIN, y);
+  if (order.customer.locationName) y = writeLine(doc, "Location", order.customer.locationName, MARGIN, y);
   if (order.customer.address) y = writeLine(doc, "Address", order.customer.address, MARGIN, y);
   y = writeLine(doc, "Program", order.program.type || order.serviceType, MARGIN, y);
-  y = writeLine(doc, "Event date", order.eventDate || "-", MARGIN, y);
+  y = writeLine(doc, "Event date", order.eventDate ? (order.eventTime ? `${order.eventDate} at ${order.eventTime}` : order.eventDate) : "-", MARGIN, y);
   y += 3;
 
   y = sectionTitle(doc, "Items", y, COLORS.royal);
@@ -240,14 +241,23 @@ export async function buildInvoiceDoc(order: Order, language: InvoiceLanguage = 
   y += 8;
 
   const total = parseFloat(order.invoice.totalAmount || "0") || 0;
-  const advance = parseFloat(order.invoice.advancePaid || "0") || 0;
+  const payments = order.invoice.payments || [];
+  const paymentsSum = payments.reduce((sum, p) => sum + (parseFloat(p.amount || "0") || 0), 0);
+  const advance = payments.length > 0 ? paymentsSum : (parseFloat(order.invoice.advancePaid || "0") || 0);
   const isFullyPaid = order.paymentCompletionStatus === "completed" || order.status === "completed" || (total > 0 && advance >= total);
   const due = isFullyPaid ? 0 : Math.max(total - advance, 0);
   const isPaid = due <= 0;
 
   y = sectionTitle(doc, "Payment", y, COLORS.royal);
   y = writeLine(doc, "Total amount", `Rs. ${total.toLocaleString("en-IN")}`, MARGIN, y);
-  y = writeLine(doc, "Advance paid", `Rs. ${advance.toLocaleString("en-IN")}`, MARGIN, y);
+  if (payments.length > 1) {
+    payments.forEach((p, idx) => {
+      y = writeLine(doc, `Payment ${idx + 1} (${p.date})`, `Rs. ${(parseFloat(p.amount || "0") || 0).toLocaleString("en-IN")}`, MARGIN, y);
+    });
+    y = writeLine(doc, "Total paid", `Rs. ${advance.toLocaleString("en-IN")}`, MARGIN, y);
+  } else {
+    y = writeLine(doc, "Advance paid", `Rs. ${advance.toLocaleString("en-IN")}`, MARGIN, y);
+  }
 
   doc.setFillColor(...COLORS.gold);
   doc.setDrawColor(...COLORS.gold);
@@ -403,9 +413,10 @@ async function buildInvoiceDocTelugu(order: Order): Promise<jsPDF> {
   y = sectionTitleTe(doc, LABELS_TE.customer, y, COLORS.royal);
   y = writeLineTe(doc, LABELS_TE.name, order.customer.name, MARGIN, y);
   y = writeLineTe(doc, LABELS_TE.phone, order.customer.phone, MARGIN, y);
+  if (order.customer.locationName) y = writeLineTe(doc, "లొకేషన్", order.customer.locationName, MARGIN, y);
   if (order.customer.address) y = writeLineTe(doc, LABELS_TE.address, order.customer.address, MARGIN, y);
   y = writeLineTe(doc, LABELS_TE.program, translateProgramType(order.program.type || order.serviceType), MARGIN, y, true);
-  y = writeLineTe(doc, LABELS_TE.eventDate, order.eventDate || LABELS_TE.notAvailable, MARGIN, y);
+  y = writeLineTe(doc, LABELS_TE.eventDate, order.eventDate ? (order.eventTime ? `${order.eventDate} (${order.eventTime})` : order.eventDate) : LABELS_TE.notAvailable, MARGIN, y);
   y += 3;
 
   y = sectionTitleTe(doc, LABELS_TE.items, y, COLORS.royal);
@@ -418,7 +429,9 @@ async function buildInvoiceDocTelugu(order: Order): Promise<jsPDF> {
   y += 8;
 
   const total = parseFloat(order.invoice.totalAmount || "0") || 0;
-  const advance = parseFloat(order.invoice.advancePaid || "0") || 0;
+  const payments = order.invoice.payments || [];
+  const paymentsSum = payments.reduce((sum, p) => sum + (parseFloat(p.amount || "0") || 0), 0);
+  const advance = payments.length > 0 ? paymentsSum : (parseFloat(order.invoice.advancePaid || "0") || 0);
   const isFullyPaid = order.paymentCompletionStatus === "completed" || order.status === "completed" || (total > 0 && advance >= total);
   const due = isFullyPaid ? 0 : Math.max(total - advance, 0);
   const isPaid = due <= 0;

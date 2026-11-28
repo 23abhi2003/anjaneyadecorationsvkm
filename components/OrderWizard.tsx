@@ -14,7 +14,11 @@ import {
   DropdownMenu,
   DropdownItem,
   Textarea,
+  Chip,
+  Select,
+  SelectItem,
 } from "@heroui/react";
+import { Trash2 } from "lucide-react";
 import QtyGrid from "@/components/QtyGrid";
 import QtyField from "@/components/QtyField";
 import LocationField from "@/components/LocationField";
@@ -44,12 +48,11 @@ import type {
   DecorationInfo,
   StaffAssignment,
   InvoiceInfo,
+  PaymentRecord,
   GeoLocation,
   StaffMember,
   Order,
-  Customer, // NOTE: add/export this type from @/lib/types if not already present.
-              // Expected shape: { id: string; name: string; phone?: string; address?: string;
-              //                    location?: GeoLocation | null; type?: CustomerType }
+  Customer,
 } from "@/lib/types";
 
 interface WizardForm {
@@ -58,12 +61,15 @@ interface WizardForm {
     phone: string;
     type: CustomerType;
     address: string;
+    locationName?: string;
     location: GeoLocation | null;
     referredBy: string;
+    referredPhone?: string;
   };
   serviceType: ServiceType;
   program: { type: string; name: string; images: string[] };
   eventDate: string;
+  eventTime?: string;
   tenthouse: TenthouseInfo;
   decoration: DecorationInfo;
   staffAssigned: StaffAssignment[];
@@ -79,10 +85,11 @@ function programLabel(program: { type?: string; name?: string } | null | undefin
 }
 
 const emptyForm: WizardForm = {
-  customer: { name: "", phone: "", type: "new", address: "", location: null, referredBy: "" },
+  customer: { name: "", phone: "", type: "new", address: "", locationName: "", location: null, referredBy: "", referredPhone: "" },
   serviceType: "",
   program: { type: "", name: "", images: [] },
   eventDate: "",
+  eventTime: "",
   tenthouse: {
     tents: {},
     bowls: { Baghoni: {}, Anda: {}, Lagan: {}, kanchudu: {} },
@@ -129,20 +136,37 @@ const emptyForm: WizardForm = {
     flowerReceiptImage: "",
   },
   staffAssigned: [],
-  invoice: { totalAmount: "", advancePaid: "", paymentType: "", investment: "" },
+  invoice: { totalAmount: "", advancePaid: "", paymentType: "", investment: "", payments: [] },
   notes: "",
 };
 
 /** Converts an existing Order (from the API) into the wizard's form shape, for edit mode. */
 function orderToForm(order: Order): WizardForm {
+  const existingPayments: PaymentRecord[] =
+    order.invoice?.payments && order.invoice.payments.length > 0
+      ? order.invoice.payments
+      : order.invoice?.advancePaid && parseFloat(order.invoice.advancePaid) > 0
+        ? [
+            {
+              id: "init_advance",
+              amount: order.invoice.advancePaid,
+              date: order.createdAt || order.eventDate || new Date().toISOString().slice(0, 10),
+              method: order.invoice.paymentType || "Cash",
+              note: "Advance",
+            },
+          ]
+        : [];
+
   return {
     customer: {
       name: order.customer?.name || "",
       phone: order.customer?.phone || "",
       type: order.customer?.type || "new",
       address: order.customer?.address || "",
+      locationName: order.customer?.locationName || "",
       location: order.customer?.location || null,
       referredBy: order.customer?.referredBy || "",
+      referredPhone: order.customer?.referredPhone || "",
     },
     serviceType: order.serviceType || "",
     program: {
@@ -151,6 +175,7 @@ function orderToForm(order: Order): WizardForm {
       images: order.program?.images || [],
     },
     eventDate: order.eventDate || "",
+    eventTime: order.eventTime || "",
     tenthouse: order.tenthouse
       ? {
           ...emptyForm.tenthouse,
@@ -165,6 +190,7 @@ function orderToForm(order: Order): WizardForm {
       advancePaid: order.invoice?.advancePaid || "",
       paymentType: order.invoice?.paymentType || "",
       investment: order.invoice?.investment || "",
+      payments: existingPayments,
     },
     notes: order.notes || "",
   };
@@ -271,8 +297,10 @@ function OlderCustomerPicker({
     name: string;
     phone: string;
     address: string;
+    locationName?: string;
     location: GeoLocation | null;
     referredBy: string;
+    referredPhone?: string;
   }) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -318,8 +346,10 @@ function OlderCustomerPicker({
       name: c.name || "",
       phone: c.phone || "",
       address: c.address || "",
+      locationName: c.locationName || "",
       location: c.location || null,
       referredBy: c.referredBy || "",
+      referredPhone: c.referredPhone || "",
     });
     setOrdersLoading(true);
     try {
@@ -589,9 +619,54 @@ export default function OrderWizard({
     });
   }
 
+  const [newPaymentDate, setNewPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [newPaymentAmount, setNewPaymentAmount] = useState("");
+  const [newPaymentMethod, setNewPaymentMethod] = useState("Cash");
+  const [newPaymentNote, setNewPaymentNote] = useState("");
+
   const totalAmount = parseFloat(form.invoice.totalAmount) || 0;
-  const advancePaid = parseFloat(form.invoice.advancePaid) || 0;
-  const dueAmount = Math.max(totalAmount - advancePaid, 0);
+  const paymentsList = form.invoice.payments || [];
+  const paymentsSum = paymentsList.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+  const rawAdvance = parseFloat(form.invoice.advancePaid) || 0;
+  const totalPaid = paymentsList.length > 0 ? paymentsSum : rawAdvance;
+  const dueAmount = Math.max(totalAmount - totalPaid, 0);
+
+  function handleAddPayment(): void {
+    const amt = parseFloat(newPaymentAmount);
+    if (!amt || amt <= 0) return;
+    const paymentItem: PaymentRecord = {
+      id: "pay_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+      amount: String(amt),
+      date: newPaymentDate || new Date().toISOString().slice(0, 10),
+      method: newPaymentMethod || "Cash",
+      note: newPaymentNote.trim() || undefined,
+    };
+    const updated = [...(form.invoice.payments || []), paymentItem];
+    const newSum = updated.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+    setForm((f) => ({
+      ...f,
+      invoice: {
+        ...f.invoice,
+        payments: updated,
+        advancePaid: String(newSum),
+      },
+    }));
+    setNewPaymentAmount("");
+    setNewPaymentNote("");
+  }
+
+  function handleRemovePayment(index: number): void {
+    const updated = (form.invoice.payments || []).filter((_, i) => i !== index);
+    const newSum = updated.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+    setForm((f) => ({
+      ...f,
+      invoice: {
+        ...f.invoice,
+        payments: updated,
+        advancePaid: String(newSum),
+      },
+    }));
+  }
 
   async function onSave(): Promise<void> {
     setSaving(true);
@@ -601,7 +676,12 @@ export default function OrderWizard({
         ...form,
         tenthouse: form.serviceType === "decoration" ? null : form.tenthouse,
         decoration: form.serviceType === "tenthouse" ? null : form.decoration,
-        invoice: { ...form.invoice, dueAmount: String(dueAmount) },
+        invoice: {
+          ...form.invoice,
+          advancePaid: String(totalPaid),
+          dueAmount: String(dueAmount),
+          payments: form.invoice.payments || [],
+        },
         ...(isEdit
           ? {
               returnedItems: initialOrder?.returnedItems,
@@ -675,9 +755,11 @@ export default function OrderWizard({
                         ...f.customer,
                         name: c.name,
                         phone: c.phone,
-                        address: c.address,
+                        address: c.address || "",
+                        locationName: c.locationName || "",
                         location: c.location,
-                        referredBy: c.referredBy,
+                        referredBy: c.referredBy || "",
+                        referredPhone: c.referredPhone || "",
                       },
                     }))
                   }
@@ -710,29 +792,41 @@ export default function OrderWizard({
                 />
               </div>
               <LocationField
+                locationName={form.customer.locationName || ""}
                 address={form.customer.address}
                 location={form.customer.location}
+                onLocationNameChange={(v) => setPath("customer.locationName", v)}
                 onAddressChange={(v) => setPath("customer.address", v)}
                 onLocationChange={(v) => setPath("customer.location", v)}
               />
-              <ReferralNameSuggestInput
-                label="Referred by"
-                placeholder="Who referred this customer? (optional)"
-                variant="bordered"
-                value={form.customer.referredBy}
-                onChange={(v) => setPath("customer.referredBy", v)}
-                onSelectSuggestion={(referName, phone) => {
-                  setForm((f) => ({
-                    ...f,
-                    customer: {
-                      ...f.customer,
-                      referredBy: referName,
-                      ...(phone ? { phone } : {}),
-                    },
-                  }));
-                }}
-                contacts={directoryContacts}
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <ReferralNameSuggestInput
+                  label="Referred by (optional)"
+                  placeholder="Who referred this customer? (optional)"
+                  variant="bordered"
+                  value={form.customer.referredBy}
+                  onChange={(v) => setPath("customer.referredBy", v)}
+                  onSelectSuggestion={(referName, phone) => {
+                    setForm((f) => ({
+                      ...f,
+                      customer: {
+                        ...f.customer,
+                        referredBy: referName,
+                        referredPhone: phone || f.customer.referredPhone || "",
+                      },
+                    }));
+                  }}
+                  contacts={directoryContacts}
+                />
+                <Input
+                  type="tel"
+                  label="Referral phone number (optional)"
+                  placeholder="Referral phone (optional)"
+                  variant="bordered"
+                  value={form.customer.referredPhone || ""}
+                  onValueChange={(v) => setPath("customer.referredPhone", v)}
+                />
+              </div>
             </>
           )}
 
@@ -772,14 +866,22 @@ export default function OrderWizard({
                   onValueChange={(v) => setPath("program.name", v)}
                 />
               )}
-              <Input
-                type="date"
-                label="Event date"
-                variant="bordered"
-                className="max-w-55"
-                value={form.eventDate}
-                onValueChange={(v) => setPath("eventDate", v)}
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-md">
+                <Input
+                  type="date"
+                  label="Event date"
+                  variant="bordered"
+                  value={form.eventDate}
+                  onValueChange={(v) => setPath("eventDate", v)}
+                />
+                <Input
+                  type="time"
+                  label="Event time (optional)"
+                  variant="bordered"
+                  value={form.eventTime || ""}
+                  onValueChange={(v) => setPath("eventTime", v)}
+                />
+              </div>
               <ImageUploadField
                 images={form.program.images}
                 onChange={(images) => setPath("program.images", images)}
@@ -1035,31 +1137,148 @@ export default function OrderWizard({
                 />
                 <Input
                   type="number"
-                  label="Advance paid (₹)"
-                  variant="bordered"
-                  value={form.invoice.advancePaid}
-                  onValueChange={(v) => setPath("invoice.advancePaid", v)}
-                />
-                <Input
-                  type="number"
                   label="Investment (₹) — flowers/drinks/food"
                   variant="bordered"
                   value={form.invoice.investment}
                   onValueChange={(v) => setPath("invoice.investment", v)}
-                  className="sm:col-span-2"
                 />
               </div>
-              <div className="bg-primary/10 border border-primary/40 rounded-md px-4 py-3 flex items-center justify-between">
-                <span className="text-sm text-foreground/70" style={{ fontFamily: "var(--font-mono)" }}>
-                  Due amount
-                </span>
-                <span className="text-xl text-warning" style={{ fontFamily: "var(--font-display)" }}>
+
+              {/* Payments Section: Add amount with date */}
+              <div className="p-4 rounded-xl bg-content2/70 border border-primary/20 space-y-3.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-foreground" style={{ fontFamily: "var(--font-display)" }}>
+                      Payment History / Amounts with Date
+                    </h3>
+                    <p className="text-xs text-foreground/60">
+                      Add partial payments given on specific dates. Each payment subtracts from the total amount.
+                    </p>
+                  </div>
+                  <Chip
+                    size="sm"
+                    variant="flat"
+                    color={dueAmount <= 0 ? "success" : "warning"}
+                    className="font-mono font-bold"
+                  >
+                    Total Paid: ₹{totalPaid.toLocaleString("en-IN")}
+                  </Chip>
+                </div>
+
+                {/* Form to add a payment with date */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-content1 p-3 rounded-lg border border-primary/10">
+                  <div className="sm:col-span-4">
+                    <Input
+                      type="date"
+                      label="Payment date"
+                      size="sm"
+                      variant="bordered"
+                      value={newPaymentDate}
+                      onValueChange={setNewPaymentDate}
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Input
+                      type="number"
+                      label="Amount (₹)"
+                      size="sm"
+                      variant="bordered"
+                      value={newPaymentAmount}
+                      onValueChange={setNewPaymentAmount}
+                      placeholder="e.g. 500"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Select
+                      label="Method"
+                      size="sm"
+                      variant="bordered"
+                      selectedKeys={[newPaymentMethod]}
+                      onSelectionChange={(keys) => {
+                        const val = Array.from(keys)[0] as string;
+                        if (val) setNewPaymentMethod(val);
+                      }}
+                    >
+                      <SelectItem key="Cash" textValue="Cash">Cash</SelectItem>
+                      <SelectItem key="UPI" textValue="UPI / PhonePe">UPI / PhonePe</SelectItem>
+                      <SelectItem key="Bank" textValue="Bank Transfer">Bank Transfer</SelectItem>
+                      <SelectItem key="Other" textValue="Other">Other</SelectItem>
+                    </Select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Button
+                      type="button"
+                      color="primary"
+                      size="sm"
+                      className="w-full font-bold h-10 shadow-sm"
+                      onPress={handleAddPayment}
+                    >
+                      + Add
+                    </Button>
+                  </div>
+                </div>
+
+                {/* List of recorded payments */}
+                {paymentsList.length > 0 ? (
+                  <div className="space-y-2">
+                    {paymentsList.map((p, idx) => (
+                      <div
+                        key={p.id || idx}
+                        className="flex items-center justify-between p-2.5 bg-content1 rounded-lg border border-divider text-xs"
+                      >
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-bold text-foreground">
+                            📅 {p.date}
+                          </span>
+                          <span className="font-mono font-bold text-success text-sm">
+                            +₹{parseFloat(p.amount || "0").toLocaleString("en-IN")}
+                          </span>
+                          {p.method && (
+                            <Chip size="sm" variant="flat" color="secondary" className="text-[11px] h-5">
+                              {p.method}
+                            </Chip>
+                          )}
+                          {p.note && <span className="text-foreground/60 italic">({p.note})</span>}
+                        </div>
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="light"
+                          color="danger"
+                          onPress={() => handleRemovePayment(idx)}
+                          aria-label="Remove payment"
+                          className="h-7 w-7 min-w-7"
+                        >
+                          <Trash2 size={14} />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-foreground/40 italic">
+                    No payments added yet. Enter date &amp; amount above and tap + Add.
+                  </p>
+                )}
+              </div>
+
+              {/* Due Amount Live Display */}
+              <div className="bg-primary/10 border border-primary/40 rounded-xl px-4 py-3 flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <span className="text-xs uppercase tracking-wide text-foreground/50 font-mono block">
+                    Remaining Due Amount
+                  </span>
+                  <span className="text-xs text-foreground/60 font-mono">
+                    Total: ₹{totalAmount.toLocaleString("en-IN")} − Paid: ₹{totalPaid.toLocaleString("en-IN")}
+                  </span>
+                </div>
+                <span className="text-2xl font-bold text-warning" style={{ fontFamily: "var(--font-display)" }}>
                   ₹{dueAmount.toLocaleString("en-IN")}
                 </span>
               </div>
+
               <div>
                 <p className="text-xs uppercase tracking-wide text-foreground/50 mb-2" style={{ fontFamily: "var(--font-mono)" }}>
-                  Type of payment
+                  Primary payment method
                 </p>
                 <ChoiceChips options={PAYMENT_TYPES} value={form.invoice.paymentType} onChange={(v) => setPath("invoice.paymentType", v)} />
               </div>
@@ -1280,8 +1499,15 @@ function ReviewSummary({
         <div className="grid sm:grid-cols-2 gap-2">
           <p><span className="text-foreground/50">Customer:</span> {form.customer.name || "—"}</p>
           <p><span className="text-foreground/50">Phone:</span> {form.customer.phone || "—"}</p>
+          {form.customer.locationName && (
+            <p><span className="text-foreground/50">Location:</span> {form.customer.locationName}</p>
+          )}
           <p><span className="text-foreground/50">Address:</span> {form.customer.address || "—"}</p>
-          <p><span className="text-foreground/50">Referred by:</span> {form.customer.referredBy?.trim() || "—"}</p>
+          <p>
+            <span className="text-foreground/50">Referred by:</span>{" "}
+            {form.customer.referredBy?.trim() || "—"}
+            {form.customer.referredPhone ? ` (${form.customer.referredPhone})` : ""}
+          </p>
           <p><span className="text-foreground/50">Service:</span> {form.serviceType || "—"}</p>
           <p>
             <span className="text-foreground/50">Program:</span>{" "}
@@ -1295,7 +1521,11 @@ function ReviewSummary({
               form.program.type || "—"
             )}
           </p>
-          <p><span className="text-foreground/50">Event date:</span> {form.eventDate || "—"}</p>
+          <p>
+            <span className="text-foreground/50">Event date:</span>{" "}
+            {form.eventDate || "—"}
+            {form.eventTime ? ` at ${form.eventTime}` : ""}
+          </p>
         </div>
         {form.program.images.length > 0 && (
           <div className="flex flex-wrap gap-2 mt-3">
@@ -1338,15 +1568,30 @@ function ReviewSummary({
             </p>
             <EditButton onPress={() => onEdit("invoice")} />
           </div>
-          <div className="flex justify-between bg-primary/10 border border-primary/40 rounded-md px-4 py-3">
-            <span>
-              Total ₹{form.invoice.totalAmount || 0} · Advance ₹{form.invoice.advancePaid || 0} · Payment{" "}
-              {form.invoice.paymentType || "—"}
-              {form.invoice.investment ? ` · Investment ₹${form.invoice.investment}` : ""}
-            </span>
-            <span className="text-warning" style={{ fontFamily: "var(--font-display)" }}>
-              Due ₹{dueAmount.toLocaleString("en-IN")}
-            </span>
+          <div className="bg-primary/10 border border-primary/40 rounded-md px-4 py-3 space-y-2">
+            <div className="flex justify-between items-center">
+              <span>
+                Total ₹{form.invoice.totalAmount || 0} · Paid ₹{form.invoice.advancePaid || 0} · Payment{" "}
+                {form.invoice.paymentType || "—"}
+                {form.invoice.investment ? ` · Investment ₹${form.invoice.investment}` : ""}
+              </span>
+              <span className="text-warning font-bold text-base" style={{ fontFamily: "var(--font-display)" }}>
+                Due ₹{dueAmount.toLocaleString("en-IN")}
+              </span>
+            </div>
+            {form.invoice.payments && form.invoice.payments.length > 0 && (
+              <div className="pt-2 border-t border-primary/20 space-y-1 text-xs">
+                <span className="font-semibold text-foreground/80 block">Payment installments with dates:</span>
+                {form.invoice.payments.map((p, idx) => (
+                  <div key={idx} className="flex justify-between items-center font-mono text-foreground/75">
+                    <span>
+                      📅 {p.date} {p.method ? `(${p.method})` : ""} {p.note ? `— ${p.note}` : ""}
+                    </span>
+                    <span className="text-success font-bold">+₹{parseFloat(p.amount || "0").toLocaleString("en-IN")}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

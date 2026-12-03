@@ -259,6 +259,22 @@ export interface Investment {
   createdAt?: string;
 }
 
+export interface BusinessBorrow {
+  id: string;
+  /** Borrow item name, e.g. "LED lights" or "Cash". */
+  itemName: string;
+  /** Name of the person involved in the borrow. */
+  personName: string;
+  category: InvestmentCategory;
+  /** Rupees, as a string (like every other amount in the app). */
+  amount: string;
+  /** YYYY-MM-DD — the day the borrow occurred. */
+  date: string;
+  /** Whether the borrow is still due or has been paid/returned. */
+  status?: StaffPaymentStatus;
+  createdAt?: string;
+}
+
 export interface StaffMember {
   id: string;
   name: string;
@@ -364,4 +380,4 @@ export interface AutoDriver {
   phone: string;
   pin?: string;
   createdAt?: string;
-}
+}

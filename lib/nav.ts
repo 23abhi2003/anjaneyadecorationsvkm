@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { LayoutDashboard, ClipboardList, Users, HardHat, HandCoins, PlusCircle, Receipt, BarChart3, TrendingUp, Wallet, Navigation, Fuel } from "lucide-react";
+import { LayoutDashboard, ClipboardList, Users, HardHat, HandCoins, PlusCircle, Receipt, BarChart3, TrendingUp, Wallet, ArrowLeftRight, Navigation, Fuel } from "lucide-react";
 
 export interface NavItem {
   label: string;
@@ -17,6 +17,7 @@ export const NAV_ITEMS: NavItem[] = [
   { label: "Settlements", href: "/settlements", icon: HandCoins },
   { label: "Invoices", href: "/invoices", icon: Receipt, ownerOnly: true },
   { label: "Investments", href: "/investments", icon: Wallet, ownerOnly: true },
+  { label: "Borrows", href: "/borrows", icon: ArrowLeftRight, ownerOnly: true },
   { label: "Analytics", href: "/analytics", icon: BarChart3 },
   { label: "Staff Analytics", href: "/staff-analytics", icon: TrendingUp, ownerOnly: true },
 ];

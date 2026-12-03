@@ -44,6 +44,7 @@ export default function BorrowsPage() {
             body: JSON.stringify({
               itemName: item.itemName,
               personName: item.personName,
+              personPhone: item.personPhone || "",
               category: item.category,
               amount: item.amount,
               date: item.date,

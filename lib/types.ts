@@ -259,19 +259,23 @@ export interface Investment {
   createdAt?: string;
 }
 
+export type BusinessBorrowStatus = "due" | "paid" | "completed";
+
 export interface BusinessBorrow {
   id: string;
   /** Borrow item name, e.g. "LED lights" or "Cash". */
   itemName: string;
   /** Name of the person involved in the borrow. */
   personName: string;
+  /** Mobile number of the person involved (optional). */
+  personPhone?: string;
   category: InvestmentCategory;
-  /** Rupees, as a string (like every other amount in the app). */
-  amount: string;
+  /** Rupees, as a string (optional). */
+  amount?: string;
   /** YYYY-MM-DD — the day the borrow occurred. */
   date: string;
-  /** Whether the borrow is still due or has been paid/returned. */
-  status?: StaffPaymentStatus;
+  /** Whether the borrow is due, paid, or completed. */
+  status?: BusinessBorrowStatus;
   createdAt?: string;
 }
 

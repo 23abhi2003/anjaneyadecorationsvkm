@@ -26,16 +26,30 @@ import {
 import type { DateValue } from "@react-types/datepicker";
 import type { RangeValue } from "@react-types/shared";
 import { getLocalTimeZone, today } from "@internationalized/date";
-import { LayoutGrid, List as ListIcon, Search } from "lucide-react";
+import { LayoutGrid, List as ListIcon, Phone, Search } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { inr, parseAmt, todayLocalISO } from "@/lib/staffPay";
 import { INVESTMENT_CATEGORIES } from "@/lib/types";
-import type { BusinessBorrow, InvestmentCategory, StaffPaymentStatus } from "@/lib/types";
+import type { BusinessBorrow, BusinessBorrowStatus, InvestmentCategory } from "@/lib/types";
 import Pagination from "@/components/pagination";
 import { MIN_PAGE_SIZE, clampPage, paginate } from "@/lib/pagination";
 
 type CategoryFilter = "all" | InvestmentCategory;
-type StatusFilter = "all" | StaffPaymentStatus;
+type StatusFilter = "all" | BusinessBorrowStatus;
+
+const BORROW_STATUSES: BusinessBorrowStatus[] = ["due", "paid", "completed"];
+
+const STATUS_LABELS: Record<BusinessBorrowStatus, string> = {
+  due: "Due",
+  paid: "Paid",
+  completed: "Completed",
+};
+
+const STATUS_COLORS: Record<BusinessBorrowStatus, "warning" | "success" | "primary"> = {
+  due: "warning",
+  paid: "success",
+  completed: "primary",
+};
 
 const LOCAL_BORROWS_KEY = "anjaneya_owner_borrows_v1";
 
@@ -84,9 +98,14 @@ function matchesSearch(b: BusinessBorrow, query: string): boolean {
   const haystacks = [
     b.itemName || "",
     b.personName || "",
+    b.personPhone || "",
     CATEGORY_LABELS[b.category] || b.category || "",
   ];
   return haystacks.some((h) => h.toLowerCase().includes(q));
+}
+
+function cleanDialNumber(phone?: string): string {
+  return (phone || "").replace(/[^\d+]/g, "");
 }
 
 export function readLocalBorrows(): BusinessBorrow[] {
@@ -124,9 +143,11 @@ export default function BorrowsClient({
   // ---- add form ----
   const [itemName, setItemName] = useState("");
   const [personName, setPersonName] = useState("");
+  const [personPhone, setPersonPhone] = useState("");
   const [category, setCategory] = useState<InvestmentCategory>("others");
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(todayLocalISO());
+  const [status, setStatus] = useState<BusinessBorrowStatus>("due");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
 
@@ -177,7 +198,7 @@ export default function BorrowsClient({
       setFormError("Enter the person name.");
       return;
     }
-    if (!amount.trim() || Number.isNaN(parseFloat(amount))) {
+    if (amount.trim() && Number.isNaN(parseFloat(amount))) {
       setFormError("Enter a valid amount.");
       return;
     }
@@ -186,10 +207,11 @@ export default function BorrowsClient({
     const payload = {
       itemName: itemName.trim(),
       personName: personName.trim(),
+      personPhone: personPhone.trim(),
       category,
       amount: amount.trim(),
       date: date || todayLocalISO(),
-      status: "due" as StaffPaymentStatus,
+      status,
     };
 
     try {
@@ -202,9 +224,11 @@ export default function BorrowsClient({
       if (res.ok) {
         setItemName("");
         setPersonName("");
+        setPersonPhone("");
         setAmount("");
         setCategory("others");
         setDate(todayLocalISO());
+        setStatus("due");
         onChanged?.();
         return;
       }
@@ -220,9 +244,11 @@ export default function BorrowsClient({
         setBorrows(updated);
         setItemName("");
         setPersonName("");
+        setPersonPhone("");
         setAmount("");
         setCategory("others");
         setDate(todayLocalISO());
+        setStatus("due");
         setNotice(`Saved "${localItem.itemName}" locally on this browser.`);
         return;
       }
@@ -236,8 +262,8 @@ export default function BorrowsClient({
     }
   }
 
-  async function toggleStatus(b: BusinessBorrow): Promise<void> {
-    const nextStatus: StaffPaymentStatus = b.status === "paid" ? "due" : "paid";
+  async function updateStatus(b: BusinessBorrow, nextStatus: BusinessBorrowStatus): Promise<void> {
+    if ((b.status || "due") === nextStatus) return;
     setTogglingId(b.id);
     try {
       const res = await apiFetch(`/api/borrows/${encodeURIComponent(b.id)}`, {
@@ -330,10 +356,11 @@ export default function BorrowsClient({
         const amt = parseAmt(b.amount);
         acc.total += amt;
         if (b.status === "paid") acc.paid += amt;
+        else if (b.status === "completed") acc.completed += amt;
         else acc.due += amt;
         return acc;
       },
-      { total: 0, due: 0, paid: 0 }
+      { total: 0, due: 0, paid: 0, completed: 0 }
     );
   }, [filtered]);
 
@@ -367,7 +394,17 @@ export default function BorrowsClient({
           variant="bordered"
           value={personName}
           onValueChange={setPersonName}
-          className="w-full sm:max-w-52"
+          className="w-full sm:max-w-48"
+        />
+        <Input
+          label="Mobile number (optional)"
+          placeholder="e.g. 9876543210"
+          type="tel"
+          inputMode="tel"
+          variant="bordered"
+          value={personPhone}
+          onValueChange={(v) => setPersonPhone(v.replace(/[^\d+\s-]/g, ""))}
+          className="w-full sm:max-w-48"
         />
         <Select
           label="Category"
@@ -385,13 +422,28 @@ export default function BorrowsClient({
           ))}
         </Select>
         <Input
-          label="Amount (₹)"
+          label="Amount (₹, optional)"
           variant="bordered"
           inputMode="decimal"
           value={amount}
           onValueChange={(v) => setAmount(v.replace(/[^\d.]/g, ""))}
-          className="w-full sm:max-w-36"
+          className="w-full sm:max-w-44"
         />
+        <Select
+          label="Status"
+          variant="bordered"
+          selectedKeys={[status]}
+          onSelectionChange={(keys) => {
+            const next = Array.from(keys)[0] as BusinessBorrowStatus | undefined;
+            if (next) setStatus(next);
+          }}
+          disallowEmptySelection
+          className="w-full sm:max-w-36"
+        >
+          {BORROW_STATUSES.map((st) => (
+            <SelectItem key={st}>{STATUS_LABELS[st]}</SelectItem>
+          ))}
+        </Select>
         <Input
           label="Date"
           type="date"
@@ -410,7 +462,7 @@ export default function BorrowsClient({
       <div className="bg-content1 rounded-lg p-4 flex flex-wrap items-end gap-3 no-print">
         <Input
           label="Search"
-          placeholder="Item, person, or category"
+          placeholder="Item, person, mobile, or category"
           variant="bordered"
           value={search}
           onValueChange={setSearch}
@@ -448,6 +500,7 @@ export default function BorrowsClient({
           <SelectItem key="all">All statuses</SelectItem>
           <SelectItem key="due">Due</SelectItem>
           <SelectItem key="paid">Paid</SelectItem>
+          <SelectItem key="completed">Completed</SelectItem>
         </Select>
         <DateRangePicker
           label="Date range"
@@ -500,10 +553,11 @@ export default function BorrowsClient({
       {/* ---- list / grid ---- */}
       {view === "list" ? (
         <div className="bg-content1 rounded-lg p-2 overflow-x-auto">
-          <Table removeWrapper aria-label="Borrows" className="min-w-[740px]">
+          <Table removeWrapper aria-label="Borrows" className="min-w-[820px]">
             <TableHeader>
               <TableColumn>BORROW ITEM NAME</TableColumn>
               <TableColumn>PERSON NAME</TableColumn>
+              <TableColumn>MOBILE NUMBER</TableColumn>
               <TableColumn>CATEGORY</TableColumn>
               <TableColumn>AMOUNT</TableColumn>
               <TableColumn>DATE</TableColumn>
@@ -512,35 +566,65 @@ export default function BorrowsClient({
             </TableHeader>
             <TableBody emptyContent="No borrows match these filters.">
               {paged.map((b) => {
-                const isPaid = b.status === "paid";
+                const currentStatus: BusinessBorrowStatus = b.status || "due";
+                const dialNumber = cleanDialNumber(b.personPhone);
+                const amtVal = parseAmt(b.amount);
                 return (
                   <TableRow key={b.id}>
                     <TableCell className="font-medium">{b.itemName}</TableCell>
                     <TableCell className="font-medium text-foreground/85">{b.personName}</TableCell>
                     <TableCell>
+                      {dialNumber ? (
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs text-foreground/80">{b.personPhone}</span>
+                          <Button
+                            as="a"
+                            href={`tel:${dialNumber}`}
+                            size="sm"
+                            isIconOnly
+                            variant="flat"
+                            color="primary"
+                            radius="full"
+                            aria-label={`Call ${b.personName}`}
+                            title={`Call ${b.personPhone}`}
+                            className="w-7 h-7 min-w-7 no-print"
+                          >
+                            <Phone size={13} />
+                          </Button>
+                        </div>
+                      ) : (
+                        <span className="text-foreground/40">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
                       <Chip size="sm" variant="flat" color={CATEGORY_COLORS[b.category] || "default"}>
                         {CATEGORY_LABELS[b.category] || b.category}
                       </Chip>
                     </TableCell>
-                    <TableCell>{inr(parseAmt(b.amount))}</TableCell>
+                    <TableCell>{amtVal > 0 ? inr(amtVal) : "—"}</TableCell>
                     <TableCell>{b.date || "—"}</TableCell>
                     <TableCell>
-                      <Chip size="sm" variant="flat" color={isPaid ? "success" : "warning"}>
-                        {isPaid ? "Paid" : "Due"}
-                      </Chip>
+                      <Select
+                        aria-label={`Status for ${b.itemName}`}
+                        size="sm"
+                        variant="flat"
+                        color={STATUS_COLORS[currentStatus]}
+                        selectedKeys={[currentStatus]}
+                        isDisabled={togglingId === b.id}
+                        onSelectionChange={(keys) => {
+                          const next = Array.from(keys)[0] as BusinessBorrowStatus | undefined;
+                          if (next) updateStatus(b, next);
+                        }}
+                        disallowEmptySelection
+                        className="w-32"
+                      >
+                        {BORROW_STATUSES.map((st) => (
+                          <SelectItem key={st}>{STATUS_LABELS[st]}</SelectItem>
+                        ))}
+                      </Select>
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2 no-print">
-                        <Button
-                          size="sm"
-                          variant="flat"
-                          color={isPaid ? "warning" : "success"}
-                          radius="sm"
-                          isLoading={togglingId === b.id}
-                          onPress={() => toggleStatus(b)}
-                        >
-                          {isPaid ? "Mark due" : "Mark paid"}
-                        </Button>
                         <Button size="sm" variant="bordered" color="danger" radius="sm" onPress={() => askDelete(b)}>
                           Delete
                         </Button>
@@ -559,7 +643,9 @@ export default function BorrowsClient({
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {paged.map((b) => {
-            const isPaid = b.status === "paid";
+            const currentStatus: BusinessBorrowStatus = b.status || "due";
+            const dialNumber = cleanDialNumber(b.personPhone);
+            const amtVal = parseAmt(b.amount);
             return (
               <Card key={b.id} className="bg-content1 border border-divider">
                 <CardBody className="p-4 space-y-2">
@@ -567,6 +653,9 @@ export default function BorrowsClient({
                     <div className="min-w-0">
                       <p className="font-semibold truncate">{b.itemName}</p>
                       <p className="text-xs text-foreground/60 truncate">Person: {b.personName}</p>
+                      {dialNumber && (
+                        <p className="text-xs font-mono text-foreground/60 truncate">{b.personPhone}</p>
+                      )}
                     </div>
                     <Chip size="sm" variant="flat" color={CATEGORY_COLORS[b.category] || "default"}>
                       {CATEGORY_LABELS[b.category] || b.category}
@@ -574,27 +663,51 @@ export default function BorrowsClient({
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-lg text-secondary" style={{ fontFamily: "var(--font-display)" }}>
-                      {inr(parseAmt(b.amount))}
+                      {amtVal > 0 ? inr(amtVal) : "—"}
                     </p>
-                    <Chip size="sm" variant="flat" color={isPaid ? "success" : "warning"}>
-                      {isPaid ? "Paid" : "Due"}
-                    </Chip>
+                    <div className="flex items-center gap-1.5">
+                      {dialNumber && (
+                        <Button
+                          as="a"
+                          href={`tel:${dialNumber}`}
+                          size="sm"
+                          variant="flat"
+                          color="primary"
+                          radius="sm"
+                          startContent={<Phone size={13} />}
+                          className="no-print font-semibold"
+                        >
+                          Call
+                        </Button>
+                      )}
+                      <Chip size="sm" variant="flat" color={STATUS_COLORS[currentStatus]}>
+                        {STATUS_LABELS[currentStatus]}
+                      </Chip>
+                    </div>
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-divider/60">
-                    <span className="text-xs text-foreground/50" style={{ fontFamily: "var(--font-mono)" }}>
+                    <span className="text-xs text-foreground/50 shrink-0" style={{ fontFamily: "var(--font-mono)" }}>
                       {b.date || "no date"}
                     </span>
                     <div className="flex items-center gap-1.5 no-print">
-                      <Button
+                      <Select
+                        aria-label={`Status for ${b.itemName}`}
                         size="sm"
                         variant="flat"
-                        color={isPaid ? "warning" : "success"}
-                        radius="sm"
-                        isLoading={togglingId === b.id}
-                        onPress={() => toggleStatus(b)}
+                        color={STATUS_COLORS[currentStatus]}
+                        selectedKeys={[currentStatus]}
+                        isDisabled={togglingId === b.id}
+                        onSelectionChange={(keys) => {
+                          const next = Array.from(keys)[0] as BusinessBorrowStatus | undefined;
+                          if (next) updateStatus(b, next);
+                        }}
+                        disallowEmptySelection
+                        className="w-28"
                       >
-                        {isPaid ? "Mark due" : "Mark paid"}
-                      </Button>
+                        {BORROW_STATUSES.map((st) => (
+                          <SelectItem key={st}>{STATUS_LABELS[st]}</SelectItem>
+                        ))}
+                      </Select>
                       <Button size="sm" variant="bordered" color="danger" radius="sm" onPress={() => askDelete(b)}>
                         Delete
                       </Button>
@@ -615,10 +728,12 @@ export default function BorrowsClient({
           <p className="text-sm text-foreground/60" style={{ fontFamily: "var(--font-mono)" }}>
             {filtersActive ? "Total borrowed (filtered)" : "Total borrowed"}
           </p>
-          <div className="flex items-center gap-3 text-xs font-mono">
+          <div className="flex items-center gap-3 text-xs font-mono flex-wrap">
             <span className="text-warning">Due: {inr(totals.due)}</span>
             <span className="text-foreground/30">&middot;</span>
             <span className="text-success">Paid: {inr(totals.paid)}</span>
+            <span className="text-foreground/30">&middot;</span>
+            <span className="text-primary">Completed: {inr(totals.completed)}</span>
           </div>
         </div>
         <p className="text-2xl text-secondary" style={{ fontFamily: "var(--font-display)" }}>

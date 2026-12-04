@@ -6,8 +6,7 @@ import { apiFetch } from "@/lib/api";
 import StaffSettlementsDetailClient from "@/components/StaffSettlementsDetailClient";
 import { StaffSkeleton } from "@/components/Skeletons";
 import BackButton from "@/components/BackButton";
-import type { Order, StaffMember } from "@/lib/types";
-import { reconcileStaffWithOrders } from "@/lib/staffPay";
+import type { StaffMember } from "@/lib/types";
 
 function StaffSettlementsDetailInner() {
   const searchParams = useSearchParams();
@@ -21,14 +20,9 @@ function StaffSettlementsDetailInner() {
     if (!silent) setLoading(true);
     setError("");
     try {
-      const [staffRes, ordersRes] = await Promise.all([
-        apiFetch("/api/staff"),
-        apiFetch("/api/orders"),
-      ]);
-      if (!staffRes.ok) throw new Error("Failed to load staff list.");
-      const staffData = (await staffRes.json()) as StaffMember[];
-      const ordersData = ordersRes.ok ? ((await ordersRes.json()) as Order[]) : [];
-      setStaffList(reconcileStaffWithOrders(staffData, ordersData));
+      const res = await apiFetch("/api/staff");
+      if (!res.ok) throw new Error("Failed to load staff list.");
+      setStaffList((await res.json()) as StaffMember[]);
     } catch {
       setError("Could not load staff data. Is the API reachable?");
     } finally {

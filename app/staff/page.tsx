@@ -4,8 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import StaffClient from "@/components/StaffClient";
 import { StaffSkeleton } from "@/components/Skeletons";
-import type { Order, StaffMember } from "@/lib/types";
-import { reconcileStaffWithOrders } from "@/lib/staffPay";
+import type { StaffMember } from "@/lib/types";
 
 export default function StaffPage() {
   const [staff, setStaff] = useState<StaffMember[]>([]);
@@ -17,14 +16,9 @@ export default function StaffPage() {
     if (!silent) setLoading(true);
     setError("");
     try {
-      const [staffRes, ordersRes] = await Promise.all([
-        apiFetch("/api/staff"),
-        apiFetch("/api/orders"),
-      ]);
-      if (!staffRes.ok) throw new Error("failed");
-      const staffData = (await staffRes.json()) as StaffMember[];
-      const ordersData = ordersRes.ok ? ((await ordersRes.json()) as Order[]) : [];
-      setStaff(reconcileStaffWithOrders(staffData, ordersData));
+      const res = await apiFetch("/api/staff");
+      if (!res.ok) throw new Error("failed");
+      setStaff((await res.json()) as StaffMember[]);
     } catch {
       setError("Could not load staff. Is the API reachable?");
     } finally {

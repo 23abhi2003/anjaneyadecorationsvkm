@@ -199,12 +199,11 @@ export default function HomePage() {
   const upcoming = orders
     .filter((o) => {
       const d = daysUntil(o.eventDate);
-      return d >= 0 && d <= 3;
+      return Number.isFinite(d) && d >= 0;
     })
     .sort((a, b) => new Date(a.eventDate ?? 0).getTime() - new Date(b.eventDate ?? 0).getTime());
 
-  // Of the orders coming up in the next 3 days, how many still need to be done
-  // (work not marked completed yet).
+  // Of the upcoming orders, how many still need to be done (work not marked completed yet).
   const upcomingToDo = upcoming.filter((o) => o.status !== "completed").length;
 
   function toggleFilter(next: Exclude<DashboardFilter, null>): void {
@@ -391,11 +390,11 @@ export default function HomePage() {
       <section className="bg-content1 rounded-lg p-6 shadow-lg">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-xl font-semibold text-foreground" style={{ fontFamily: "var(--font-display)" }}>
-            Orders within 3 days
+            Upcoming orders
           </h2>
           <div className="flex items-center gap-2">
             <Chip color="secondary" variant="flat" size="sm">
-              {upcoming.length} due soon
+              {upcoming.length} upcoming
             </Chip>
             {upcomingToDo > 0 && (
               <Chip color="warning" variant="flat" size="sm">
@@ -405,7 +404,7 @@ export default function HomePage() {
           </div>
         </div>
         {upcoming.length === 0 ? (
-          <p className="text-sm text-foreground/60">Nothing due in the next 3 days.</p>
+          <p className="text-sm text-foreground/60">No upcoming orders scheduled.</p>
         ) : (
           <div className="space-y-2">
             {upcoming.map((o) => {

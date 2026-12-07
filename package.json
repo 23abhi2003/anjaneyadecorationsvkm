@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "deploy": "npm run build && npx serve@latest out"
+    "deploy": "npm run build && npx serve@latest out",
+    "sync:android": "node scripts/sync-android.mjs",
+    "deploy:android": "node scripts/sync-android.mjs --deploy"
   },
   "dependencies": {
     "@heroui/react": "^2.7.4",

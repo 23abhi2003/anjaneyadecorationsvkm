@@ -170,7 +170,19 @@ export default function BorrowsClient({
     setPage(1);
   }
 
-  // ---- delete & toggle state ----
+  // ---- edit, delete & toggle state ----
+  const [editTarget, setEditTarget] = useState<BusinessBorrow | null>(null);
+  const [editItemName, setEditItemName] = useState("");
+  const [editPersonName, setEditPersonName] = useState("");
+  const [editPersonPhone, setEditPersonPhone] = useState("");
+  const [editCategory, setEditCategory] = useState<InvestmentCategory>("others");
+  const [editAmount, setEditAmount] = useState("");
+  const [editDate, setEditDate] = useState("");
+  const [editStatus, setEditStatus] = useState<BusinessBorrowStatus>("due");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState("");
+  const { isOpen: editOpen, onOpen: openEdit, onOpenChange: onEditOpenChange } = useDisclosure();
+
   const [target, setTarget] = useState<BusinessBorrow | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -287,6 +299,84 @@ export default function BorrowsClient({
       }
     } finally {
       setTogglingId(null);
+    }
+  }
+
+  function startEdit(b: BusinessBorrow): void {
+    setEditTarget(b);
+    setEditItemName(b.itemName || "");
+    setEditPersonName(b.personName || "");
+    setEditPersonPhone(b.personPhone || "");
+    setEditCategory(b.category || "others");
+    setEditAmount(b.amount || "");
+    setEditDate(b.date || todayLocalISO());
+    setEditStatus(b.status || "due");
+    setEditError("");
+    openEdit();
+  }
+
+  async function saveEdit(close: () => void): Promise<void> {
+    if (!editTarget) return;
+    setEditError("");
+    if (!editItemName.trim()) {
+      setEditError("Enter the borrow item name.");
+      return;
+    }
+    if (!editPersonName.trim()) {
+      setEditError("Enter the person name.");
+      return;
+    }
+    if (editAmount.trim() && Number.isNaN(parseFloat(editAmount))) {
+      setEditError("Enter a valid amount.");
+      return;
+    }
+
+    setEditSaving(true);
+    const patch = {
+      itemName: editItemName.trim(),
+      personName: editPersonName.trim(),
+      personPhone: editPersonPhone.trim(),
+      category: editCategory,
+      amount: editAmount.trim(),
+      date: editDate || todayLocalISO(),
+      status: editStatus,
+    };
+
+    try {
+      const res = await apiFetch(`/api/borrows/${encodeURIComponent(editTarget.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+
+      if (res.status === 404 && usingLocalFallback) {
+        const updated = readLocalBorrows().map((x) =>
+          x.id === editTarget.id ? { ...x, ...patch } : x
+        );
+        writeLocalBorrows(updated);
+        setBorrows(updated);
+        setNotice(`Updated "${patch.itemName}".`);
+        setEditTarget(null);
+        close();
+        return;
+      }
+
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setEditError(data.error || "Could not update this borrow.");
+        return;
+      }
+
+      const updatedItem = (await res.json()) as BusinessBorrow;
+      setBorrows((prev) => prev.map((x) => (x.id === editTarget.id ? updatedItem : x)));
+      setNotice(`Updated "${updatedItem.itemName}".`);
+      setEditTarget(null);
+      close();
+      onChanged?.();
+    } catch {
+      setEditError("Could not update this borrow. Check your connection.");
+    } finally {
+      setEditSaving(false);
     }
   }
 
@@ -625,6 +715,9 @@ export default function BorrowsClient({
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2 no-print">
+                        <Button size="sm" variant="flat" color="primary" radius="sm" onPress={() => startEdit(b)}>
+                          Edit
+                        </Button>
                         <Button size="sm" variant="bordered" color="danger" radius="sm" onPress={() => askDelete(b)}>
                           Delete
                         </Button>
@@ -708,6 +801,9 @@ export default function BorrowsClient({
                           <SelectItem key={st}>{STATUS_LABELS[st]}</SelectItem>
                         ))}
                       </Select>
+                      <Button size="sm" variant="flat" color="primary" radius="sm" onPress={() => startEdit(b)}>
+                        Edit
+                      </Button>
                       <Button size="sm" variant="bordered" color="danger" radius="sm" onPress={() => askDelete(b)}>
                         Delete
                       </Button>
@@ -741,18 +837,112 @@ export default function BorrowsClient({
         </p>
       </div>
 
+      {/* ---- edit modal ---- */}
+      <Modal isOpen={editOpen} onOpenChange={onEditOpenChange} size="lg" scrollBehavior="inside">
+        <ModalContent>
+          {(onClose) => {
+            if (!editTarget) return null;
+            return (
+              <>
+                <ModalHeader style={{ fontFamily: "var(--font-display)" }}>Edit borrow</ModalHeader>
+                <ModalBody className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Input
+                      label="Borrow item name"
+                      placeholder="e.g. New LED lights"
+                      variant="bordered"
+                      value={editItemName}
+                      onValueChange={setEditItemName}
+                    />
+                    <Input
+                      label="Person name"
+                      placeholder="e.g. Ramesh"
+                      variant="bordered"
+                      value={editPersonName}
+                      onValueChange={setEditPersonName}
+                    />
+                    <Input
+                      label="Mobile number (optional)"
+                      placeholder="e.g. 9876543210"
+                      type="tel"
+                      inputMode="tel"
+                      variant="bordered"
+                      value={editPersonPhone}
+                      onValueChange={(v) => setEditPersonPhone(v.replace(/[^\d+\s-]/g, ""))}
+                    />
+                    <Select
+                      label="Category"
+                      variant="bordered"
+                      selectedKeys={[editCategory]}
+                      onSelectionChange={(keys) => {
+                        const next = Array.from(keys)[0] as InvestmentCategory | undefined;
+                        if (next) setEditCategory(next);
+                      }}
+                      disallowEmptySelection
+                    >
+                      {INVESTMENT_CATEGORIES.map((cat) => (
+                        <SelectItem key={cat}>{CATEGORY_LABELS[cat]}</SelectItem>
+                      ))}
+                    </Select>
+                    <Input
+                      label="Amount (₹, optional)"
+                      variant="bordered"
+                      inputMode="decimal"
+                      value={editAmount}
+                      onValueChange={(v) => setEditAmount(v.replace(/[^\d.]/g, ""))}
+                    />
+                    <Select
+                      label="Status"
+                      variant="bordered"
+                      selectedKeys={[editStatus]}
+                      onSelectionChange={(keys) => {
+                        const next = Array.from(keys)[0] as BusinessBorrowStatus | undefined;
+                        if (next) setEditStatus(next);
+                      }}
+                      disallowEmptySelection
+                    >
+                      {BORROW_STATUSES.map((st) => (
+                        <SelectItem key={st}>{STATUS_LABELS[st]}</SelectItem>
+                      ))}
+                    </Select>
+                    <Input
+                      label="Date"
+                      type="date"
+                      variant="bordered"
+                      value={editDate}
+                      onValueChange={setEditDate}
+                      className="sm:col-span-2"
+                    />
+                  </div>
+                  {editError && <p className="text-sm text-danger">{editError}</p>}
+                </ModalBody>
+                <ModalFooter>
+                  <Button variant="bordered" radius="sm" onPress={onClose} isDisabled={editSaving}>
+                    Cancel
+                  </Button>
+                  <Button color="primary" radius="sm" className="font-semibold" isLoading={editSaving} onPress={() => saveEdit(onClose)}>
+                    Save changes
+                  </Button>
+                </ModalFooter>
+              </>
+            );
+          }}
+        </ModalContent>
+      </Modal>
+
       {/* ---- delete confirmation ---- */}
       <Modal isOpen={deleteOpen} onOpenChange={onDeleteOpenChange} size="md">
         <ModalContent>
           {(onClose) => {
             if (!target) return null;
+            const targetAmt = parseAmt(target.amount);
             return (
               <>
                 <ModalHeader style={{ fontFamily: "var(--font-display)" }}>Delete borrow</ModalHeader>
                 <ModalBody className="space-y-3">
                   <p className="text-sm text-foreground/80">
-                    Delete <span className="font-semibold">{target.itemName}</span> ({target.personName} &middot;{" "}
-                    {inr(parseAmt(target.amount))})? This can&apos;t be undone.
+                    Delete <span className="font-semibold">{target.itemName}</span> ({target.personName}
+                    {targetAmt > 0 ? ` · ${inr(targetAmt)}` : ""})? This can&apos;t be undone.
                   </p>
                   {deleteError && <p className="text-sm text-danger">{deleteError}</p>}
                 </ModalBody>

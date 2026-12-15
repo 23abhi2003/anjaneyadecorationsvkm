@@ -15,14 +15,17 @@ import {
   DropdownItem,
   Textarea,
   Chip,
-  Select,
-  SelectItem,
 } from "@heroui/react";
-import { Trash2 } from "lucide-react";
 import QtyGrid from "@/components/QtyGrid";
 import QtyField from "@/components/QtyField";
 import LocationField from "@/components/LocationField";
 import FlowerBillScanner from "@/components/FlowerBillScanner";
+import {
+  InvoiceInvestmentSection,
+  InvoicePaymentSection,
+  normalizeInitialInvestments,
+  normalizeInitialPayments,
+} from "@/components/InvoiceBreakdowns";
 import { CustomerNameSuggestInput, ReferralNameSuggestInput } from "@/components/CustomerAutocompleteField";
 import { loadCustomerDirectory, type ContactDirectoryItem } from "@/lib/customerSuggestions";
 import { apiFetch } from "@/lib/api";
@@ -136,26 +139,14 @@ const emptyForm: WizardForm = {
     flowerReceiptImage: "",
   },
   staffAssigned: [],
-  invoice: { totalAmount: "", advancePaid: "", paymentType: "", investment: "", payments: [] },
+  invoice: { totalAmount: "", advancePaid: "", paymentType: "", investment: "", investmentItems: [], payments: [] },
   notes: "",
 };
 
 /** Converts an existing Order (from the API) into the wizard's form shape, for edit mode. */
 function orderToForm(order: Order): WizardForm {
-  const existingPayments: PaymentRecord[] =
-    order.invoice?.payments && order.invoice.payments.length > 0
-      ? order.invoice.payments
-      : order.invoice?.advancePaid && parseFloat(order.invoice.advancePaid) > 0
-        ? [
-            {
-              id: "init_advance",
-              amount: order.invoice.advancePaid,
-              date: order.createdAt || order.eventDate || new Date().toISOString().slice(0, 10),
-              method: order.invoice.paymentType || "Cash",
-              note: "Advance",
-            },
-          ]
-        : [];
+  const existingPayments = normalizeInitialPayments(order.invoice, order.createdAt || order.eventDate);
+  const existingInvestments = normalizeInitialInvestments(order.invoice, order.eventDate || order.createdAt);
 
   return {
     customer: {
@@ -190,6 +181,7 @@ function orderToForm(order: Order): WizardForm {
       advancePaid: order.invoice?.advancePaid || "",
       paymentType: order.invoice?.paymentType || "",
       investment: order.invoice?.investment || "",
+      investmentItems: existingInvestments,
       payments: existingPayments,
     },
     notes: order.notes || "",
@@ -651,54 +643,15 @@ export default function OrderWizard({
     });
   }
 
-  const [newPaymentDate, setNewPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [newPaymentAmount, setNewPaymentAmount] = useState("");
-  const [newPaymentMethod, setNewPaymentMethod] = useState("Cash");
-  const [newPaymentNote, setNewPaymentNote] = useState("");
-
   const totalAmount = parseFloat(form.invoice.totalAmount) || 0;
   const paymentsList = form.invoice.payments || [];
   const paymentsSum = paymentsList.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
   const rawAdvance = parseFloat(form.invoice.advancePaid) || 0;
   const totalPaid = paymentsList.length > 0 ? paymentsSum : rawAdvance;
   const dueAmount = Math.max(totalAmount - totalPaid, 0);
-
-  function handleAddPayment(): void {
-    const amt = parseFloat(newPaymentAmount);
-    if (!amt || amt <= 0) return;
-    const paymentItem: PaymentRecord = {
-      id: "pay_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
-      amount: String(amt),
-      date: newPaymentDate || new Date().toISOString().slice(0, 10),
-      method: newPaymentMethod || "Cash",
-      note: newPaymentNote.trim() || undefined,
-    };
-    const updated = [...(form.invoice.payments || []), paymentItem];
-    const newSum = updated.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-    setForm((f) => ({
-      ...f,
-      invoice: {
-        ...f.invoice,
-        payments: updated,
-        advancePaid: String(newSum),
-      },
-    }));
-    setNewPaymentAmount("");
-    setNewPaymentNote("");
-  }
-
-  function handleRemovePayment(index: number): void {
-    const updated = (form.invoice.payments || []).filter((_, i) => i !== index);
-    const newSum = updated.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-    setForm((f) => ({
-      ...f,
-      invoice: {
-        ...f.invoice,
-        payments: updated,
-        advancePaid: String(newSum),
-      },
-    }));
-  }
+  const investmentItemsList = form.invoice.investmentItems || [];
+  const investmentItemsSum = investmentItemsList.reduce((sum, i) => sum + (parseFloat(i.amount) || 0), 0);
+  const totalInvested = investmentItemsList.length > 0 ? investmentItemsSum : (parseFloat(form.invoice.investment || "0") || 0);
 
   async function onSave(): Promise<void> {
     setSaving(true);
@@ -712,6 +665,8 @@ export default function OrderWizard({
           ...form.invoice,
           advancePaid: String(totalPaid),
           dueAmount: String(dueAmount),
+          investment: String(totalInvested),
+          investmentItems: form.invoice.investmentItems || [],
           payments: form.invoice.payments || [],
         },
         ...(isEdit
@@ -1171,127 +1126,45 @@ export default function OrderWizard({
                   type="number"
                   label="Investment (₹) — flowers/drinks/food"
                   variant="bordered"
-                  value={form.invoice.investment}
+                  value={investmentItemsList.length > 0 ? String(investmentItemsSum) : form.invoice.investment}
+                  isReadOnly={investmentItemsList.length > 0}
+                  description={investmentItemsList.length > 0 ? "Auto-summed from Investments list below" : undefined}
                   onValueChange={(v) => setPath("invoice.investment", v)}
                 />
               </div>
 
-              {/* Payments Section: Add amount with date */}
-              <div className="p-4 rounded-xl bg-content2/70 border border-primary/20 space-y-3.5">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-foreground" style={{ fontFamily: "var(--font-display)" }}>
-                      Payment History / Amounts with Date
-                    </h3>
-                    <p className="text-xs text-foreground/60">
-                      Add partial payments given on specific dates. Each payment subtracts from the total amount.
-                    </p>
-                  </div>
-                  <Chip
-                    size="sm"
-                    variant="flat"
-                    color={dueAmount <= 0 ? "success" : "warning"}
-                    className="font-mono font-bold"
-                  >
-                    Total Paid: ₹{totalPaid.toLocaleString("en-IN")}
-                  </Chip>
-                </div>
+              {/* Payments Section: Add / Edit amount with date */}
+              <InvoicePaymentSection
+                payments={paymentsList}
+                totalPaid={totalPaid}
+                dueAmount={dueAmount}
+                onChange={(nextPayments, newSum) =>
+                  setForm((f) => ({
+                    ...f,
+                    invoice: {
+                      ...f.invoice,
+                      payments: nextPayments,
+                      advancePaid: String(newSum),
+                    },
+                  }))
+                }
+              />
 
-                {/* Form to add a payment with date */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-content1 p-3 rounded-lg border border-primary/10">
-                  <div className="sm:col-span-4">
-                    <Input
-                      type="date"
-                      label="Payment date"
-                      size="sm"
-                      variant="bordered"
-                      value={newPaymentDate}
-                      onValueChange={setNewPaymentDate}
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <Input
-                      type="number"
-                      label="Amount (₹)"
-                      size="sm"
-                      variant="bordered"
-                      value={newPaymentAmount}
-                      onValueChange={setNewPaymentAmount}
-                      placeholder="e.g. 500"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <Select
-                      label="Method"
-                      size="sm"
-                      variant="bordered"
-                      selectedKeys={[newPaymentMethod]}
-                      onSelectionChange={(keys) => {
-                        const val = Array.from(keys)[0] as string;
-                        if (val) setNewPaymentMethod(val);
-                      }}
-                    >
-                      <SelectItem key="Cash" textValue="Cash">Cash</SelectItem>
-                      <SelectItem key="UPI" textValue="UPI / PhonePe">UPI / PhonePe</SelectItem>
-                      <SelectItem key="Bank" textValue="Bank Transfer">Bank Transfer</SelectItem>
-                      <SelectItem key="Other" textValue="Other">Other</SelectItem>
-                    </Select>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <Button
-                      type="button"
-                      color="primary"
-                      size="sm"
-                      className="w-full font-bold h-10 shadow-sm"
-                      onPress={handleAddPayment}
-                    >
-                      + Add
-                    </Button>
-                  </div>
-                </div>
-
-                {/* List of recorded payments */}
-                {paymentsList.length > 0 ? (
-                  <div className="space-y-2">
-                    {paymentsList.map((p, idx) => (
-                      <div
-                        key={p.id || idx}
-                        className="flex items-center justify-between p-2.5 bg-content1 rounded-lg border border-divider text-xs"
-                      >
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono font-bold text-foreground">
-                            📅 {p.date}
-                          </span>
-                          <span className="font-mono font-bold text-success text-sm">
-                            +₹{parseFloat(p.amount || "0").toLocaleString("en-IN")}
-                          </span>
-                          {p.method && (
-                            <Chip size="sm" variant="flat" color="secondary" className="text-[11px] h-5">
-                              {p.method}
-                            </Chip>
-                          )}
-                          {p.note && <span className="text-foreground/60 italic">({p.note})</span>}
-                        </div>
-                        <Button
-                          isIconOnly
-                          size="sm"
-                          variant="light"
-                          color="danger"
-                          onPress={() => handleRemovePayment(idx)}
-                          aria-label="Remove payment"
-                          className="h-7 w-7 min-w-7"
-                        >
-                          <Trash2 size={14} />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-foreground/40 italic">
-                    No payments added yet. Enter date &amp; amount above and tap + Add.
-                  </p>
-                )}
-              </div>
+              {/* Investments Section: Add / Edit item name, amount with date */}
+              <InvoiceInvestmentSection
+                items={investmentItemsList}
+                totalInvested={totalInvested}
+                onChange={(nextItems, newSum) =>
+                  setForm((f) => ({
+                    ...f,
+                    invoice: {
+                      ...f.invoice,
+                      investmentItems: nextItems,
+                      investment: String(newSum),
+                    },
+                  }))
+                }
+              />
 
               {/* Due Amount Live Display */}
               <div className="bg-primary/10 border border-primary/40 rounded-xl px-4 py-3 flex items-center justify-between flex-wrap gap-2">

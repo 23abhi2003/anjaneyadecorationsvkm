@@ -20,8 +20,14 @@ import {
   DropdownItem,
 } from "@heroui/react";
 import Image from "next/image";
-import { Phone, MessageCircle, Trash2 } from "lucide-react";
-import type { Order, OrderStatus, CompletionStatus, StaffMember, PaymentRecord } from "@/lib/types";
+import { Phone, MessageCircle } from "lucide-react";
+import type { Order, OrderStatus, CompletionStatus, StaffMember } from "@/lib/types";
+import {
+  InvoiceInvestmentSection,
+  InvoicePaymentSection,
+  normalizeInitialInvestments,
+  normalizeInitialPayments,
+} from "@/components/InvoiceBreakdowns";
 import { collectItemLines, mapsLinkForOrder, waLink, buildStaffWhatsAppMessage } from "@/lib/orderDisplay";
 import { generateInvoicePdf, getInvoicePdfFile, generateStaffReportPdf, getStaffReportPdfFile, type InvoiceLanguage } from "@/lib/pdf";
 import { apiFetch } from "@/lib/api";
@@ -44,31 +50,17 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
 
   const [orderCompletion, setOrderCompletion] = useState<CompletionStatus>(order.orderCompletionStatus || "pending");
   const [paymentCompletion, setPaymentCompletion] = useState<CompletionStatus>(order.paymentCompletionStatus || "pending");
-  const initialPayments: PaymentRecord[] =
-    order.invoice?.payments && order.invoice.payments.length > 0
-      ? order.invoice.payments
-      : order.invoice?.advancePaid && parseFloat(order.invoice.advancePaid) > 0
-        ? [
-            {
-              id: "init_advance",
-              amount: order.invoice.advancePaid,
-              date: order.createdAt || order.eventDate || new Date().toISOString().slice(0, 10),
-              method: order.invoice.paymentType || "Cash",
-              note: "Advance",
-            },
-          ]
-        : [];
+  const initialPayments = normalizeInitialPayments(order.invoice, order.createdAt || order.eventDate);
+  const initialInvestmentItems = normalizeInitialInvestments(order.invoice, order.eventDate || order.createdAt);
 
   const [invoice, setInvoice] = useState({
     totalAmount: order.invoice?.totalAmount || "",
     advancePaid: order.invoice?.advancePaid || "",
     paymentType: order.invoice?.paymentType || "",
     investment: order.invoice?.investment || "",
+    investmentItems: initialInvestmentItems,
     payments: initialPayments,
   });
-  const [newPaymentDate, setNewPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [newPaymentAmount, setNewPaymentAmount] = useState("");
-  const [newPaymentMethod, setNewPaymentMethod] = useState("Cash");
 
   const [notes, setNotes] = useState(order.notes || "");
   const [returnedItems, setReturnedItems] = useState<Record<string, boolean>>(order.returnedItems || {});
@@ -88,7 +80,9 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
   const paymentsList = invoice.payments || [];
   const paymentsSum = paymentsList.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
   const advance = paymentsList.length > 0 ? paymentsSum : (parseFloat(invoice.advancePaid) || 0);
-  const investment = parseFloat(invoice.investment) || 0;
+  const investmentItemsList = invoice.investmentItems || [];
+  const investmentItemsSum = investmentItemsList.reduce((sum, i) => sum + (parseFloat(i.amount) || 0), 0);
+  const investment = investmentItemsList.length > 0 ? investmentItemsSum : (parseFloat(invoice.investment) || 0);
   const staffTotal = (order.staffAssigned || []).reduce((sum, a) => sum + (parseFloat(a.amount) || 0), 0);
   const profit = total - staffTotal - investment;
 
@@ -103,35 +97,6 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
   // A fully completed order (work done + payment done) is never treated as having a due —
   // regardless of what the raw total/advance numbers say.
   const due = overallStatus === "completed" ? 0 : Math.max(total - advance, 0);
-
-  function handleAddPayment(): void {
-    const amt = parseFloat(newPaymentAmount);
-    if (!amt || amt <= 0) return;
-    const paymentItem: PaymentRecord = {
-      id: "pay_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
-      amount: String(amt),
-      date: newPaymentDate || new Date().toISOString().slice(0, 10),
-      method: newPaymentMethod || "Cash",
-    };
-    const updated = [...(invoice.payments || []), paymentItem];
-    const newSum = updated.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-    setInvoice((inv) => ({
-      ...inv,
-      payments: updated,
-      advancePaid: String(newSum),
-    }));
-    setNewPaymentAmount("");
-  }
-
-  function handleRemovePayment(index: number): void {
-    const updated = (invoice.payments || []).filter((_, i) => i !== index);
-    const newSum = updated.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-    setInvoice((inv) => ({
-      ...inv,
-      payments: updated,
-      advancePaid: String(newSum),
-    }));
-  }
 
   async function onSave(): Promise<void> {
     setSaving(true);
@@ -148,6 +113,8 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
               ...invoice,
               advancePaid: String(advance),
               dueAmount: String(due),
+              investment: String(investment),
+              investmentItems: invoice.investmentItems || [],
               payments: invoice.payments || [],
             },
           }
@@ -998,126 +965,42 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
                     label="Investment (₹) — flowers/drinks/food"
                     type="number"
                     variant="bordered"
-                    value={invoice.investment}
+                    value={investmentItemsList.length > 0 ? String(investmentItemsSum) : invoice.investment}
+                    isReadOnly={investmentItemsList.length > 0}
+                    description={investmentItemsList.length > 0 ? "Auto-summed from Investments list below" : undefined}
                     onValueChange={(v) => setInvoice({ ...invoice, investment: v })}
                   />
                 </div>
 
-                {/* Payments Section: Add amount with date */}
-                <div className="mt-4 p-4 rounded-xl bg-content2/70 border border-primary/20 space-y-3.5">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-foreground" style={{ fontFamily: "var(--font-display)" }}>
-                        Payment History / Amounts with Date
-                      </h3>
-                      <p className="text-xs text-foreground/60">
-                        Add partial payments given on specific dates. Each payment subtracts from the total amount.
-                      </p>
-                    </div>
-                    <Chip
-                      size="sm"
-                      variant="flat"
-                      color={due <= 0 ? "success" : "warning"}
-                      className="font-mono font-bold"
-                    >
-                      Total Paid: ₹{advance.toLocaleString("en-IN")}
-                    </Chip>
-                  </div>
+                {/* Payments Section: Add / Edit amount with date */}
+                <div className="mt-4">
+                  <InvoicePaymentSection
+                    payments={paymentsList}
+                    totalPaid={advance}
+                    dueAmount={due}
+                    onChange={(nextPayments, newSum) =>
+                      setInvoice((inv) => ({
+                        ...inv,
+                        payments: nextPayments,
+                        advancePaid: String(newSum),
+                      }))
+                    }
+                  />
+                </div>
 
-                  {/* Form to add a payment with date */}
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-content1 p-3 rounded-lg border border-primary/10">
-                    <div className="sm:col-span-4">
-                      <Input
-                        type="date"
-                        label="Payment date"
-                        size="sm"
-                        variant="bordered"
-                        value={newPaymentDate}
-                        onValueChange={setNewPaymentDate}
-                      />
-                    </div>
-                    <div className="sm:col-span-3">
-                      <Input
-                        type="number"
-                        label="Amount (₹)"
-                        size="sm"
-                        variant="bordered"
-                        value={newPaymentAmount}
-                        onValueChange={setNewPaymentAmount}
-                        placeholder="e.g. 500"
-                      />
-                    </div>
-                    <div className="sm:col-span-3">
-                      <Select
-                        label="Method"
-                        size="sm"
-                        variant="bordered"
-                        selectedKeys={[newPaymentMethod]}
-                        onSelectionChange={(keys) => {
-                          const val = Array.from(keys)[0] as string;
-                          if (val) setNewPaymentMethod(val);
-                        }}
-                      >
-                        <SelectItem key="Cash" textValue="Cash">Cash</SelectItem>
-                        <SelectItem key="UPI" textValue="UPI / PhonePe">UPI / PhonePe</SelectItem>
-                        <SelectItem key="Bank" textValue="Bank Transfer">Bank Transfer</SelectItem>
-                        <SelectItem key="Other" textValue="Other">Other</SelectItem>
-                      </Select>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <Button
-                        type="button"
-                        color="primary"
-                        size="sm"
-                        className="w-full font-bold h-10 shadow-sm"
-                        onPress={handleAddPayment}
-                      >
-                        + Add
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* List of recorded payments */}
-                  {paymentsList.length > 0 ? (
-                    <div className="space-y-2">
-                      {paymentsList.map((p, idx) => (
-                        <div
-                          key={p.id || idx}
-                          className="flex items-center justify-between p-2.5 bg-content1 rounded-lg border border-divider text-xs"
-                        >
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-mono font-bold text-foreground">
-                              📅 {p.date}
-                            </span>
-                            <span className="font-mono font-bold text-success text-sm">
-                              +₹{parseFloat(p.amount || "0").toLocaleString("en-IN")}
-                            </span>
-                            {p.method && (
-                              <Chip size="sm" variant="flat" color="secondary" className="text-[11px] h-5">
-                                {p.method}
-                              </Chip>
-                            )}
-                            {p.note && <span className="text-foreground/60 italic">({p.note})</span>}
-                          </div>
-                          <Button
-                            isIconOnly
-                            size="sm"
-                            variant="light"
-                            color="danger"
-                            onPress={() => handleRemovePayment(idx)}
-                            aria-label="Remove payment"
-                            className="h-7 w-7 min-w-7"
-                          >
-                            <Trash2 size={14} />
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-foreground/40 italic">
-                      No payments added yet. Enter date &amp; amount above and tap + Add.
-                    </p>
-                  )}
+                {/* Investments Section: Add / Edit item name, amount with date */}
+                <div className="mt-4">
+                  <InvoiceInvestmentSection
+                    items={investmentItemsList}
+                    totalInvested={investment}
+                    onChange={(nextItems, newSum) =>
+                      setInvoice((inv) => ({
+                        ...inv,
+                        investmentItems: nextItems,
+                        investment: String(newSum),
+                      }))
+                    }
+                  />
                 </div>
                 <div className="mt-4 grid sm:grid-cols-2 gap-3">
                   <div className="bg-primary/10 border border-primary/40 rounded-md px-4 py-3 flex items-center justify-between">

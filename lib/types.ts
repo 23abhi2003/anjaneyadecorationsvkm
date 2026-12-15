@@ -165,6 +165,13 @@ export interface PaymentRecord {
   note?: string;
 }
 
+export interface InvoiceInvestmentItem {
+  id: string;
+  itemName: string;
+  amount: string;
+  date: string;
+}
+
 export interface InvoiceInfo {
   totalAmount: string;
   advancePaid: string;
@@ -172,6 +179,8 @@ export interface InvoiceInfo {
   paymentType: string;
   /** Owner-only. What was spent on the order (flowers, drinks, food, etc.), for profit tracking. */
   investment?: string;
+  /** Itemized order investments (item name, amount, date) that sum into `investment`. */
+  investmentItems?: InvoiceInvestmentItem[];
   /** Payments/installments made on specific dates that subtract from the total amount */
   payments?: PaymentRecord[];
 }

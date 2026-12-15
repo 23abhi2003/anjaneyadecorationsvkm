@@ -69,6 +69,10 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
   const [itemFilter, setItemFilter] = useState<"all" | "remaining" | "returned">("all");
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
+  const [saveError, setSaveError] = useState("");
+  const [invoiceSaving, setInvoiceSaving] = useState(false);
+  const [invoiceSavedAt, setInvoiceSavedAt] = useState<Date | null>(null);
+  const [invoiceSaveError, setInvoiceSaveError] = useState("");
   const [pdfBusy, setPdfBusy] = useState<"invoice" | "report" | "whatsapp" | null>(null);
   // Which staff-send button is currently mid-flight — a staffId, "all", or null.
   const [staffSendBusy, setStaffSendBusy] = useState<string | null>(null);
@@ -98,8 +102,56 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
   // regardless of what the raw total/advance numbers say.
   const due = overallStatus === "completed" ? 0 : Math.max(total - advance, 0);
 
+  async function persistInvoice(nextInv: typeof invoice): Promise<void> {
+    if (!isOwner) return;
+    const nextTotal = parseFloat(nextInv.totalAmount) || 0;
+    const nextPayments = nextInv.payments || [];
+    const nextAdvance =
+      nextPayments.length > 0
+        ? nextPayments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0)
+        : parseFloat(nextInv.advancePaid) || 0;
+    const nextItems = nextInv.investmentItems || [];
+    const nextInvestment =
+      nextItems.length > 0
+        ? nextItems.reduce((sum, i) => sum + (parseFloat(i.amount) || 0), 0)
+        : parseFloat(nextInv.investment) || 0;
+    const nextDue = overallStatus === "completed" ? 0 : Math.max(nextTotal - nextAdvance, 0);
+
+    setInvoiceSaving(true);
+    setInvoiceSaveError("");
+    try {
+      const res = await apiFetch(`/api/orders/${order.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          paymentCompletionStatus: paymentCompletion,
+          invoice: {
+            ...nextInv,
+            advancePaid: String(nextAdvance),
+            dueAmount: String(nextDue),
+            investment: String(nextInvestment),
+            investmentItems: nextItems,
+            payments: nextPayments,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setInvoiceSaveError(data.error || "Could not save invoice changes.");
+        return;
+      }
+      setInvoiceSavedAt(new Date());
+      setSavedAt(new Date());
+    } catch {
+      setInvoiceSaveError("Could not reach server to save invoice.");
+    } finally {
+      setInvoiceSaving(false);
+    }
+  }
+
   async function onSave(): Promise<void> {
     setSaving(true);
+    setSaveError("");
     const payload: Partial<Order> = {
       orderCompletionStatus: orderCompletion,
       notes,
@@ -120,14 +172,23 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
           }
         : {}),
     };
-    const res = await apiFetch(`/api/orders/${order.id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    setSaving(false);
-    if (res.ok) {
+    try {
+      const res = await apiFetch(`/api/orders/${order.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setSaveError(data.error || "Could not save changes.");
+        return;
+      }
       setSavedAt(new Date());
+      setInvoiceSavedAt(new Date());
+    } catch {
+      setSaveError("Could not reach server to save changes.");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -940,10 +1001,21 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
             <>
               <Divider />
               <div>
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-lg font-semibold" style={{ fontFamily: "var(--font-display)" }}>
-                    Invoice
-                  </h2>
+                <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="text-lg font-semibold" style={{ fontFamily: "var(--font-display)" }}>
+                      Invoice
+                    </h2>
+                    {invoiceSaving && (
+                      <span className="text-xs text-foreground/50 font-mono">Saving…</span>
+                    )}
+                    {!invoiceSaving && invoiceSavedAt && (
+                      <span className="text-xs text-success font-medium">Saved ✓</span>
+                    )}
+                    {invoiceSaveError && (
+                      <span className="text-xs text-danger font-medium">{invoiceSaveError}</span>
+                    )}
+                  </div>
                   <Chip
                     size="sm"
                     variant="flat"
@@ -978,13 +1050,15 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
                     payments={paymentsList}
                     totalPaid={advance}
                     dueAmount={due}
-                    onChange={(nextPayments, newSum) =>
-                      setInvoice((inv) => ({
-                        ...inv,
+                    onChange={(nextPayments, newSum) => {
+                      const nextInv = {
+                        ...invoice,
                         payments: nextPayments,
                         advancePaid: String(newSum),
-                      }))
-                    }
+                      };
+                      setInvoice(nextInv);
+                      void persistInvoice(nextInv);
+                    }}
                   />
                 </div>
 
@@ -993,13 +1067,15 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
                   <InvoiceInvestmentSection
                     items={investmentItemsList}
                     totalInvested={investment}
-                    onChange={(nextItems, newSum) =>
-                      setInvoice((inv) => ({
-                        ...inv,
+                    onChange={(nextItems, newSum) => {
+                      const nextInv = {
+                        ...invoice,
                         investmentItems: nextItems,
                         investment: String(newSum),
-                      }))
-                    }
+                      };
+                      setInvoice(nextInv);
+                      void persistInvoice(nextInv);
+                    }}
                   />
                 </div>
                 <div className="mt-4 grid sm:grid-cols-2 gap-3">
@@ -1023,19 +1099,35 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
                     </span>
                   </div>
                 </div>
-                <div className="mt-4 flex gap-2">
-                  {PAYMENT_OPTIONS.map((t) => (
-                    <Button
-                      key={t}
-                      size="sm"
-                      radius="full"
-                      variant={invoice.paymentType === t ? "solid" : "bordered"}
-                      color={invoice.paymentType === t ? "secondary" : "default"}
-                      onPress={() => setInvoice({ ...invoice, paymentType: t })}
-                    >
-                      {t}
-                    </Button>
-                  ))}
+                <div className="mt-4 flex items-center justify-between flex-wrap gap-3">
+                  <div className="flex gap-2">
+                    {PAYMENT_OPTIONS.map((t) => (
+                      <Button
+                        key={t}
+                        size="sm"
+                        radius="full"
+                        variant={invoice.paymentType === t ? "solid" : "bordered"}
+                        color={invoice.paymentType === t ? "secondary" : "default"}
+                        onPress={() => {
+                          const nextInv = { ...invoice, paymentType: t };
+                          setInvoice(nextInv);
+                          void persistInvoice(nextInv);
+                        }}
+                      >
+                        {t}
+                      </Button>
+                    ))}
+                  </div>
+                  <Button
+                    size="sm"
+                    color="primary"
+                    radius="sm"
+                    onPress={() => void persistInvoice(invoice)}
+                    isLoading={invoiceSaving}
+                    className="font-semibold no-print"
+                  >
+                    Save invoice
+                  </Button>
                 </div>
               </div>
             </>
@@ -1057,7 +1149,7 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
             />
           </div>
 
-          <div className="flex items-center gap-3 no-print">
+          <div className="flex items-center gap-3 flex-wrap no-print">
             <Button color="primary" onPress={onSave} isLoading={saving} radius="sm" className="font-semibold">
               Save changes
             </Button>
@@ -1067,6 +1159,7 @@ export default function OrderDetailClient({ order, staffList = [] }: { order: Or
               </Button>
             )}
             {savedAt && <span className="text-xs text-success">Saved.</span>}
+            {saveError && <span className="text-xs text-danger">{saveError}</span>}
           </div>
         </CardBody>
       </Card>

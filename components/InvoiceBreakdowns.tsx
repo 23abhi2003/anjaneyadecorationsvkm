@@ -60,6 +60,7 @@ export function InvoicePaymentSection({
   const [newDate, setNewDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [newAmount, setNewAmount] = useState("");
   const [newMethod, setNewMethod] = useState("Cash");
+  const [addError, setAddError] = useState("");
 
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editDate, setEditDate] = useState("");
@@ -72,8 +73,12 @@ export function InvoicePaymentSection({
   }
 
   function handleAdd(): void {
+    setAddError("");
     const amt = parseFloat(newAmount);
-    if (!amt || amt <= 0) return;
+    if (!amt || amt <= 0) {
+      setAddError("Enter a valid payment amount greater than 0.");
+      return;
+    }
     const item: PaymentRecord = {
       id: "pay_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
       amount: String(amt),
@@ -85,6 +90,7 @@ export function InvoicePaymentSection({
   }
 
   function startEdit(idx: number, p: PaymentRecord): void {
+    setAddError("");
     setEditingIndex(idx);
     setEditDate(p.date || new Date().toISOString().slice(0, 10));
     setEditAmount(p.amount || "");
@@ -92,8 +98,12 @@ export function InvoicePaymentSection({
   }
 
   function saveEdit(idx: number): void {
+    setAddError("");
     const amt = parseFloat(editAmount);
-    if (!amt || amt <= 0) return;
+    if (!amt || amt <= 0) {
+      setAddError("Enter a valid payment amount greater than 0.");
+      return;
+    }
     const updated = payments.map((p, i) =>
       i === idx
         ? {
@@ -186,6 +196,8 @@ export function InvoicePaymentSection({
           </Button>
         </div>
       </div>
+
+      {addError && <p className="text-xs text-danger font-medium">{addError}</p>}
 
       {payments.length > 0 ? (
         <div className="space-y-2">
@@ -326,6 +338,7 @@ export function InvoiceInvestmentSection({
   const [newItemName, setNewItemName] = useState("");
   const [newAmount, setNewAmount] = useState("");
   const [newDate, setNewDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [addError, setAddError] = useState("");
 
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editItemName, setEditItemName] = useState("");
@@ -338,8 +351,16 @@ export function InvoiceInvestmentSection({
   }
 
   function handleAdd(): void {
+    setAddError("");
+    if (!newItemName.trim()) {
+      setAddError("Enter an item name (e.g. Flowers, Drinks).");
+      return;
+    }
     const amt = parseFloat(newAmount);
-    if (!newItemName.trim() || !amt || amt <= 0) return;
+    if (!amt || amt <= 0) {
+      setAddError("Enter a valid amount greater than 0.");
+      return;
+    }
     const entry: InvoiceInvestmentItem = {
       id: "inv_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
       itemName: newItemName.trim(),
@@ -352,6 +373,7 @@ export function InvoiceInvestmentSection({
   }
 
   function startEdit(idx: number, item: InvoiceInvestmentItem): void {
+    setAddError("");
     setEditingIndex(idx);
     setEditItemName(item.itemName || "");
     setEditAmount(item.amount || "");
@@ -359,8 +381,16 @@ export function InvoiceInvestmentSection({
   }
 
   function saveEdit(idx: number): void {
+    setAddError("");
+    if (!editItemName.trim()) {
+      setAddError("Enter an item name.");
+      return;
+    }
     const amt = parseFloat(editAmount);
-    if (!editItemName.trim() || !amt || amt <= 0) return;
+    if (!amt || amt <= 0) {
+      setAddError("Enter a valid amount greater than 0.");
+      return;
+    }
     const updated = items.map((item, i) =>
       i === idx
         ? {
@@ -440,6 +470,8 @@ export function InvoiceInvestmentSection({
           </Button>
         </div>
       </div>
+
+      {addError && <p className="text-xs text-danger font-medium">{addError}</p>}
 
       {items.length > 0 ? (
         <div className="space-y-2">

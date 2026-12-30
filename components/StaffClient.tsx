@@ -148,53 +148,70 @@ export default function StaffClient({
         {visibleStaff.map((s) => {
           const pay = summarizeAssignments(s.assignments || []);
           const bal = staffBalance(s.assignments, s.borrows);
+          const netDueAfterBorrows = Math.round((pay.due - bal.borrowed) * 100) / 100;
           const settlementsInfo = groupAssignmentsBySettlement(s.assignments, s.borrows);
           const totalEvents = (s.assignments || []).length;
           const canManage = isOwner || s.id === user?.staffId;
           return (
             <Card key={s.id} className="bg-content1 text-left">
               <CardBody className="p-5">
-                <div className="flex items-center justify-between gap-2">
-                  <button type="button" onClick={() => openStaff(s)} className="text-left flex-1">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <button type="button" onClick={() => openStaff(s)} className="text-left shrink-0">
                     <h3 className="text-xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
                       {s.name}
                     </h3>
                   </button>
                   {canManage && (
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      <Chip color="warning" variant="flat">
-                        {inr(pay.total)}
-                      </Chip>
-                      <div className="flex flex-wrap items-center justify-end gap-1">
-                        {pay.paid > 0 && (
-                          <Chip color="success" variant="flat" size="sm">
-                            Paid {inr(pay.paid)}
-                          </Chip>
-                        )}
-                        {pay.due > 0 ? (
-                          <Chip color="danger" variant="flat" size="sm">
-                            Due {inr(pay.due)}
-                          </Chip>
-                        ) : pay.total > 0 ? (
-                          <Chip color="success" variant="flat" size="sm">
-                            Due {inr(0)}
-                          </Chip>
-                        ) : null}
-                        {settlementsInfo.totalSettledAmount > 0 && (
-                          <Chip color="secondary" variant="flat" size="sm">
-                            Settled {inr(settlementsInfo.totalSettledAmount)}
-                          </Chip>
-                        )}
-                      </div>
+                    <div className="flex flex-wrap items-center justify-end gap-1">
+                      {pay.paid > 0 && (
+                        <Chip color="success" variant="flat" size="sm">
+                          Paid {inr(pay.paid)}
+                        </Chip>
+                      )}
+                      {pay.due > 0 ? (
+                        <Chip color="danger" variant="flat" size="sm">
+                          Due {inr(pay.due)}
+                        </Chip>
+                      ) : pay.total > 0 ? (
+                        <Chip color="success" variant="flat" size="sm">
+                          Due {inr(0)}
+                        </Chip>
+                      ) : null}
+                      {settlementsInfo.totalSettledAmount > 0 && (
+                        <Chip color="secondary" variant="flat" size="sm">
+                          Settled {inr(settlementsInfo.totalSettledAmount)}
+                        </Chip>
+                      )}
+                      {(pay.due > 0 || bal.borrowed > 0) && (
+                        <Chip
+                          size="sm"
+                          variant="flat"
+                          title="Total Due − Active Borrow Total"
+                          classNames={{
+                            base: "bg-sky-100 text-sky-800 border border-sky-200",
+                            content: "font-medium",
+                          }}
+                        >
+                          Net Due {inr(netDueAfterBorrows)}
+                        </Chip>
+                      )}
+                      {bal.borrowed > 0 && (
+                        <Chip
+                          color={bal.remaining < 0 ? "danger" : "warning"}
+                          variant="flat"
+                          size="sm"
+                          title="Total Earned − Active Borrow Total"
+                        >
+                          Remaining {inr(bal.remaining)}
+                        </Chip>
+                      )}
                     </div>
                   )}
                 </div>
-                {canManage && bal.borrowed > 0 && (
-                  <p className="text-sm mt-1">
-                    <span className="text-foreground/50">Remaining (after borrows): </span>
-                    <span className={`font-semibold ${bal.remaining < 0 ? "text-danger" : "text-primary"}`}>
-                      {inr(bal.remaining)}
-                    </span>
+                {canManage && (
+                  <p className="text-sm mt-1.5">
+                    <span className="text-foreground/50">Total earned: </span>
+                    <span className="font-semibold text-warning">{inr(pay.total)}</span>
                   </p>
                 )}
                 <p className="text-xs text-foreground/50 mt-1" style={{ fontFamily: "var(--font-mono)" }}>
@@ -242,6 +259,7 @@ export default function StaffClient({
             if (!selected) return null;
             const pay = summarizeAssignments(selected.assignments || []);
             const bal = staffBalance(selected.assignments, selected.borrows);
+            const netDueAfterBorrows = Math.round((pay.due - bal.borrowed) * 100) / 100;
             const settlementsInfo = groupAssignmentsBySettlement(selected.assignments, selected.borrows);
             const totalEvents = (selected.assignments || []).length;
             const canManage = isOwner || selected.id === user?.staffId;
@@ -293,6 +311,10 @@ export default function StaffClient({
                       <p className="text-sm text-foreground/70">
                         <span className="text-foreground/50">Borrowed: </span>
                         <span className="text-warning font-semibold">{inr(bal.borrowed)}</span>
+                      </p>
+                      <p className="text-sm text-foreground/70">
+                        <span className="text-foreground/50">Net due (due − borrows): </span>
+                        <span className="text-sky-600 font-semibold">{inr(netDueAfterBorrows)}</span>
                       </p>
                       <p className="text-sm text-foreground/70">
                         <span className="text-foreground/50">Remaining after borrows: </span>
